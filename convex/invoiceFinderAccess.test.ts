@@ -88,7 +88,7 @@ describe("Print, Edit and Cancel follow the user's rights", () => {
     await as(manager).mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" });
     expect((await t.run((ctx) => ctx.db.get("invoices", inv.invoiceId)))?.status).toBe("cancelled");
     expect((await t.run((ctx) => ctx.db.get("products", product)))?.currentQty).toBe(100);
-    expect((await as(manager).query(api.sales.searchInvoices, { invoiceNo: "1" }))[0].status).toBe("cancelled");
+    expect(await as(manager).query(api.sales.searchInvoices, { invoiceNo: "1" })).toEqual([]); // deleted invoices are hidden
   });
 
   it("Edit: a cashier is refused, a manager can correct the quantity", async () => {

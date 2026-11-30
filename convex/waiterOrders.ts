@@ -5,7 +5,7 @@ import { v, ConvexError } from "convex/values";
 import { surfaceError } from "./surfaceError";
 import { assertAutoProducible, autoProduceForSale, isMenuItem } from "./autoProduce";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCompanySettings, isManagerRole, logAudit, normalizeRole, requirePermission, resolveWriteScope, roleHasPermission } from "./access";
+import { getCompanySettings, isManagerRole, isSuperAdmin, logAudit, normalizeRole, requirePermission, resolveWriteScope, roleHasPermission } from "./access";
 import { resolveWaiterSettings, waiterOrdersAllowedFor } from "./waiterSettings";
 import { assertDate, assertPeriodOpen } from "./ledger";
 
@@ -158,7 +158,7 @@ export const list = query({
     const isWaiterRole = isWaiter(user.role);
     // A waiter sees only his own orders (placed, sent or received). Everyone else (cashier / manager) sees only orders that were SENT.
     // Cashier queue is strictly pending work. Accepted/printed orders remain in the database for history.
-    const visible = inScope.filter(r => (isWaiterRole || isSuper(user.role)) ? r.waiterId === user._id : r.status === "pending"); // Super Admin sees only orders he made himself, never the cashier queue
+    const visible = inScope.filter(r => r.status !== "cancelled" && ((isWaiterRole || isSuper(user.role)) ? r.waiterId === user._id : r.status === "pending")); // a deleted order disappears for everybody (Super Admin reads it in the audit log) // Super Admin sees only orders he made himself, never the cashier queue
     return visible.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200);
   },
 });
@@ -362,6 +362,12 @@ export const markHandled = mutation({
  * New waiter orders never deduct stock; the guarded stock reversal is retained only for legacy records explicitly marked stockDeducted.
  * The order is kept with status "cancelled" (never deleted) and leaves the cashier queue.
  */
+/** What a deleted order looked like (written to the audit log, which only Super Admin reads for deletions). */
+function orderSnapshot(o: Doc<"waiterOrders">): string {
+  const items = o.lines.map((l) => `${l.productName} x${l.qty} @${l.unitPrice}`).join(", ");
+  return `${o.invoiceNo ?? o._id}; mteja ${o.customerName}; mhudumu ${o.waiterName}${o.tableNumber ? `; meza ${o.tableNumber}` : ""}; bidhaa: ${items}; jumla ${o.total}`;
+}
+
 export const cancel = mutation({
   args: { orderId: v.id("waiterOrders") },
   handler: async (ctx, args) => {
@@ -401,7 +407,7 @@ export const cancel = mutation({
     }
     if (order.stockDeducted) await restoreWaiterLotAllocations(ctx, order._id);
     await ctx.db.patch("waiterOrders", order._id, { status: "cancelled", stockDeducted: false, cancelledAt: now, cancelledBy: user._id, updatedAt: now });
-    await logAudit(ctx, user, { action: "cancel_waiter_order", module: "sales", referenceId: String(order._id), referenceType: "waiterOrder", details: `${order.customerName}; total ${order.total}` });
+    await logAudit(ctx, user, { action: "cancel_waiter_order", module: "sales", referenceId: String(order._id), referenceType: "waiterOrder", details: orderSnapshot(order) });
     return order._id;
     } catch (e) { throw surfaceError(e); }
   },
@@ -513,6 +519,7 @@ export const searchBillsForFinder = query({
     };
     return rows
       .filter(o => orderInScope(user, scope, o)
+        && (o.status !== "cancelled" || isSuperAdmin(user)) // deleted bills are hidden; only Super Admin still finds them
         && (!isWaiter(user.role) || o.branchId === scope.branchId)
         && (seesAll || billVisible(user, o))
         && (!!o.invoiceNo && wanted.has(o.invoiceNo) || hasWords(o.customerName) || (seesAll && hasWords(o.waiterName))))
@@ -691,7 +698,7 @@ export const cancelBillFromFinder = mutation({
       });
       await logAudit(ctx, user, {
         action: "cancel_selling_point_bill", module: "sales", referenceId: String(order._id),
-        referenceType: "waiterOrder", details: `${order.invoiceNo ?? order._id}; ${order.total}; ${reason}${refund.refunded > 0 ? `; malipo yaliyorudishwa ${refund.refunded}` : ""}`,
+        referenceType: "waiterOrder", details: `${orderSnapshot(order)}; sababu: ${reason}${refund.refunded > 0 ? `; malipo yaliyorudishwa ${refund.refunded}` : ""}`,
       });
       return order._id;
     } catch (e) { throw surfaceError(e); }

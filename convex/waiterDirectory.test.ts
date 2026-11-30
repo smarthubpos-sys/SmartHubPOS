@@ -43,7 +43,7 @@ describe("cashier waiter directory", () => {
     const { asCashierA, waiterA } = await setup();
     const s = await asCashierA.query(api.waiterDirectory.summary, { waiterId: waiterA, from: day, to: day });
     expect(s.invoices).toBe(2);
-    expect(s.cancelledInvoices).toBe(1);
+    expect(s.cancelledInvoices).toBe(0); // deleted invoices are not shown
     expect(s.netSales).toBe(16000);
     expect(s.discounts).toBe(500);
     expect(s.customerOutstanding).toBe(4000);
@@ -64,7 +64,7 @@ describe("waiter invoices and payment history", () => {
   it("lists a waiter's invoices with search, shows payments, and refuses other businesses", async () => {
     const { asCashierA, asCashierB, waiterA, t } = await setup();
     const all = await asCashierA.query(api.waiterDirectory.invoices, { waiterId: waiterA, from: day, to: day });
-    expect(all.map((i) => i.invoiceNo).sort()).toEqual(["INV-1", "INV-2", "INV-3"]);
+    expect(all.map((i) => i.invoiceNo).sort()).toEqual(["INV-1", "INV-2"]); // INV-3 was deleted: hidden
     const one = await asCashierA.query(api.waiterDirectory.invoices, { waiterId: waiterA, from: day, to: day, search: "inv-2" });
     expect(one.map((i) => i.invoiceNo)).toEqual(["INV-2"]);
     const inv1 = all.find((i) => i.invoiceNo === "INV-1")!;

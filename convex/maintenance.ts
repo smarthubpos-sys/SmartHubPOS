@@ -1053,7 +1053,10 @@ export const listAudit = query({
     // Every row says which business it belongs to (Super Admin looks at many).
     const names = new Map<string, string>();
     for (const t of await ctx.db.query("tenants").collect()) names.set(String(t._id), t.name);
-    return rows.map((r) => ({ ...r, tenantName: r.tenantId ? names.get(String(r.tenantId)) ?? "—" : "—" }));
+    // Deleted orders / cancelled invoices are recorded for Super Admin only: everybody else does not see those rows.
+    const hiddenActions = new Set(["cancel_waiter_order", "cancel_selling_point_bill", "void_invoice"]);
+    const shown = isSuperAdmin(user) ? rows : rows.filter((r) => !hiddenActions.has(r.action));
+    return shown.map((r) => ({ ...r, tenantName: r.tenantId ? names.get(String(r.tenantId)) ?? "—" : "—" }));
   },
 });
 

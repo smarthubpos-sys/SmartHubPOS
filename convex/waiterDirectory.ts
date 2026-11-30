@@ -58,6 +58,7 @@ export const summary = query({
       if (o.waiterId !== waiter._id) continue;
       const day = new Date(Date.parse(o.createdAt) + 3 * 3600000).toISOString().slice(0, 10); // order time is UTC; business day is East Africa Time
       if (day < args.from || day > args.to) continue;
+      if (o.status === "cancelled") continue; // deleted orders are not shown (Super Admin reads them in the audit log)
       orderCounts[o.status] = (orderCounts[o.status] ?? 0) + 1;
     }
 
@@ -65,7 +66,7 @@ export const summary = query({
       waiter: { _id: waiter._id as Id<"users">, name: waiter.name ?? waiter.username ?? "" },
       period: { from: args.from, to: args.to },
       invoices: posted.length,
-      cancelledInvoices: mine.length - posted.length,
+      cancelledInvoices: 0, // deleted invoices are not shown
       netSales: sum((i) => i.total),            // invoice totals already reflect discounts and returns
       discounts: sum((i) => i.discount),
       paid: sum((i) => i.amountPaid),
@@ -92,7 +93,7 @@ export const invoices = query({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(args.from) || !/^\d{4}-\d{2}-\d{2}$/.test(args.to) || args.from > args.to) throw new ConvexError("Tarehe si sahihi.");
     const rows = (await ctx.db.query("invoices")
       .withIndex("by_tenant_user_date", (q) => q.eq("tenantId", tenantId).eq("createdBy", waiter._id).gte("invoiceDate", args.from).lte("invoiceDate", args.to))
-      .order("desc").take(300)).filter((i) => i.branchId === branchId);
+      .order("desc").take(300)).filter((i) => i.branchId === branchId && i.status !== "cancelled");
     const names = new Map<string, string>();
     const out = [];
     for (const i of rows) {

@@ -313,8 +313,7 @@ describe("Selling Point: Invoice Finder actions", () => {
     expect(cancelled?.invoiceNo).toBe(before?.invoiceNo);
     expect(await qty(bia)).toBe(10);
     const history = await asEditor.query(api.waiterOrders.searchBillsForFinder, { search: before!.invoiceNo! });
-    expect(history).toHaveLength(1);
-    expect(history[0].status).toBe("cancelled");
+    expect(history).toHaveLength(0); // a deleted bill disappears from the finder (the record stays in the database)
   });
 
   it("a product can be removed from a bill (its stock returns) and the bill date can be corrected", async () => {

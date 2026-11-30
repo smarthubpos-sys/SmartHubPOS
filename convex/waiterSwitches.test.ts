@@ -128,7 +128,7 @@ describe("Waiter / Waitress switches (Edit Business)", () => {
     await asCashier.mutation(api.waiterOrders.cancel, { orderId: id }); // second time changes nothing
     expect(await qty()).toBe(10);
     expect(await asCashier.query(api.waiterOrders.list, {})).toEqual([]);
-    expect((await asWaiter.query(api.waiterOrders.list, {})).map((o) => o.status)).toEqual(["cancelled"]);
+    expect(await asWaiter.query(api.waiterOrders.list, {})).toEqual([]); // the deleted order is gone for the waiter too
   });
 
   it("Weka Order refuses more than the stock on hand and leaves stock untouched", async () => {

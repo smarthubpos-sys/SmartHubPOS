@@ -414,9 +414,9 @@ describe("cancelling (deleting) an invoice", () => {
     expect(after).toMatchObject({ status: "cancelled", outstanding: 0, amountPaid: 0 });
     const reg = await as(owner).query(api.sales.salesRegisters, { startDate: DAY, endDate: DAY });
     expect(reg.invoices.find((i) => i.invoiceNo === "INV-00001")).toBeUndefined();
-    // The number can still be searched (status cancelled) so nobody wonders where it went.
+    // A deleted invoice disappears from the search for everybody but Super Admin (who reads it in the audit log).
     const found = await as(owner).query(api.sales.searchInvoices, { invoiceNo: "1" });
-    expect(found[0]).toMatchObject({ invoiceNo: "INV-00001", status: "cancelled" });
+    expect(found).toEqual([]);
   });
 
   it("needs the sales.void right and a valid reason", async () => {

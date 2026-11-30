@@ -899,7 +899,7 @@ export const searchInvoices = query({
     const rights = await invoiceRights(ctx, user);
     const out = [];
     // Newest first across ALL matching customers, so the cut-off never drops a recent invoice of one customer in favour of an old one of another.
-    const newestFirst = [...found.values()].sort((x, y) => y.invoiceDate.localeCompare(x.invoiceDate) || y.invoiceNo.localeCompare(x.invoiceNo));
+    const newestFirst = [...found.values()].filter((inv) => inv.status !== "cancelled" || isSuperAdmin(user)).sort((x, y) => y.invoiceDate.localeCompare(x.invoiceDate) || y.invoiceNo.localeCompare(x.invoiceNo));
     const clientNames = new Map<string, string>(), deptNames = new Map<string, string>(); // one read per customer / department, not per invoice
     for (const inv of newestFirst.slice(0, 2000)) {
       if (!clientNames.has(String(inv.clientId))) clientNames.set(String(inv.clientId), (await ctx.db.get("clients", inv.clientId))?.name ?? "—");
