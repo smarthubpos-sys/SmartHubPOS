@@ -10,9 +10,10 @@ const { submit, printWaiterOrder, toast } = vi.hoisted(() => ({
 }));
 let settings: Record<string, unknown> = {};
 let userRole = "waiter";
+let extraProducts = 0; // how many more products the test adds
 
 const data = (): Record<string, unknown> => ({
-  "products:listActive": [{ _id: "p1", name: "Bia", sellingPrice: 2000, itemCode: "P1", groupId: "g1", isActive: true }],
+  "products:listForSelling": [{ _id: "p1", name: "Bia", sellingPrice: 2000, itemCode: "P1", groupId: "g1", isActive: true }, ...Array.from({ length: extraProducts }, (_, i) => ({ _id: `x${i}`, name: `Item ${i}`, sellingPrice: 1000, itemCode: `X${i}`, groupId: "g1", isActive: true }))],
   "products:listGroups": [{ _id: "g1", name: "Vinywaji", isActive: true }],
   "users:getCurrentUser": { name: "Juma", username: "juma", role: userRole },
   "maintenance:getSettings": { app: settings },
@@ -34,7 +35,7 @@ const cartHasBia = () => screen.queryByText(/2,000 × 1|2.000 × 1|2000 × 1/) !
 
 describe("Selling Point: Send and Print", () => {
   beforeEach(() => {
-    userRole = "waiter";
+    userRole = "waiter"; extraProducts = 0;
     submit.mockReset(); printWaiterOrder.mockReset();
     toast.success.mockReset(); toast.error.mockReset(); toast.message.mockReset();
     settings = { hardware: { printerSource: "installed", receiptPrinter: "XP-80", paperWidth: "80mm" } };
@@ -158,5 +159,17 @@ describe("Selling Point as the cashier (counter): Send / Print like a waiter, no
     expect(submit.mock.calls[0][0]).toMatchObject({ mode: "send" });
     expect(submit.mock.calls[0][0]).not.toHaveProperty("splits");
     expect(printWaiterOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe("Selling Point: 6000+ products stay fast", () => {
+  it("draws only the first page of tiles and reveals the rest on demand, search still finds any product", async () => {
+    extraProducts = 6000;
+    render(<SellingPoint />);
+    expect(screen.getAllByRole("button", { name: /^(Bia|Item \d+)/ }).length).toBeLessThanOrEqual(60);
+    fireEvent.click(screen.getByRole("button", { name: /Onyesha zaidi|Show more/ }));
+    expect(screen.getAllByRole("button", { name: /^(Bia|Item \d+)/ }).length).toBe(180);
+    fireEvent.change(screen.getByRole("textbox", { name: /Tafuta bidhaa|Search/ }), { target: { value: "Item 5999" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Item 5999/ })).toBeTruthy());
   });
 });

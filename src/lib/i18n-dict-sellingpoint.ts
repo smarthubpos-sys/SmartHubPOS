@@ -41,6 +41,7 @@ export const SELLING_POINT_DICT: Record<string, { sw: string; en: string }> = {
   "Futa uchaguzi": { sw: "Futa uchaguzi", en: "Clear selection" },
   "Gusa bidhaa kuiongeza kwenye oda.": { sw: "Gusa bidhaa kuiongeza kwenye oda.", en: "Tap a product to add it to the order." },
   "Hakuna bidhaa kwenye kundi hili.": { sw: "Hakuna bidhaa kwenye kundi hili.", en: "No products in this group." },
+  "Onyesha zaidi": { sw: "Onyesha zaidi", en: "Show more" },
   "Hakuna bili bado.": { sw: "Hakuna bili bado.", en: "No bills yet." },
   "Hakuna mhudumu mwenye code hiyo.": { sw: "Hakuna mhudumu mwenye code hiyo.", en: "No staff member has that code." },
   "Hali": { sw: "Hali", en: "Status" },

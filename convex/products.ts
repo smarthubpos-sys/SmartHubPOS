@@ -68,6 +68,26 @@ export const listActive = query({
   },
 });
 
+/**
+ * Selling Point list: ONLY what the tiles / cart / scanner need (id, name, code, barcode, price, group) for products that are on the
+ * sales menu. `listActive` ships whole documents (cost, stock, tracking flags...) for every product; with 6000+ products that is several MB
+ * pushed again on every change. This one is a fraction of the size and reads the recipes table once.
+ */
+export const listForSelling = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireActiveUser(ctx);
+    const active = (await visibleProducts(ctx, user)).filter((p) => p.isActive);
+    const hiddenByDefault = await ingredientOnlyIds(ctx, user.tenantId);
+    const out: Array<{ _id: (typeof active)[number]["_id"]; name: string; itemCode: string; barcode?: string; sellingPrice: number; groupId?: (typeof active)[number]["groupId"]; onMenu: boolean }> = [];
+    for (const p of active) {
+      if (!onSalesMenu(p, hiddenByDefault)) continue;
+      out.push({ _id: p._id, name: p.name, itemCode: p.itemCode, barcode: p.barcode, sellingPrice: p.sellingPrice, groupId: p.groupId, onMenu: true });
+    }
+    return out;
+  },
+});
+
 export const getById = query({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {

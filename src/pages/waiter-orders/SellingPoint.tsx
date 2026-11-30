@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
@@ -18,6 +18,7 @@ import PaymentSplit from "@/components/PaymentSplit.tsx";
 import { newSplitLine, splitsTotal, toSplits, type SplitLine } from "@/lib/payment-split.ts";
 import { PRINT_RECEIPT_KEY, readPrintReceiptChoice } from "@/lib/print-receipt-choice.ts";
 
+const PAGE = 60;
 const money = (n: number) => Number(n).toLocaleString();
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const GROUP_STYLES = [
@@ -41,7 +42,7 @@ const groupStyle = (id: string, groups: Array<{ _id: unknown }>) => {
  * is optional (collapsed section): one or many methods, the sale is booked at once, and he may print a payment receipt.
  */
 export default function SellingPoint({ counter = false }: { counter?: boolean } = {}) {
-  const products = useQuery(api.products.listActive);
+  const products = useQuery(api.products.listForSelling);
   const groups = useQuery(api.products.listGroups);
   const user = useQuery(api.users.getCurrentUser);
   const settings = useQuery(api.maintenance.getSettings, {});
@@ -63,12 +64,19 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
 
 
   const activeGroups = useMemo(() => (groups ?? []).filter((g) => g.isActive !== false), [groups]);
-  const shown = useMemo(() => filterProducts((products ?? []).filter((p) => p.onMenu !== false), { groupId, query }), [products, groupId, query]);
+  const deferredQuery = useDeferredValue(query); // typing stays instant; the long list catches up a moment later
+  const matched = useMemo(() => filterProducts((products ?? []).filter((p) => p.onMenu !== false), { groupId, query: deferredQuery }), [products, groupId, deferredQuery]);
+  // 6000+ products: drawing every tile freezes the screen. Draw a page at a time; search / group tabs / "show more" reach the rest.
+  const filterKey = `${groupId}|${deferredQuery}`;
+  const [pageState, setPageState] = useState({ key: filterKey, limit: PAGE });
+  const limit = pageState.key === filterKey ? pageState.limit : PAGE; // a new group / search starts from the first page again
+  const shown = useMemo(() => matched.slice(0, limit), [matched, limit]);
   const byId = useMemo(() => new Map((products ?? []).map((p) => [String(p._id), p])), [products]);
   const lines = Object.entries(cart).filter(([, q]) => q > 0).map(([id, qty]) => ({ id, qty, p: byId.get(id) })).filter((l) => !!l.p);
   const total = lines.reduce((s, l) => s + l.qty * (l.p?.sellingPrice ?? 0), 0);
   const locked = busy;
 
+  const addRef = useRef<(id: string, d: number) => void>(() => undefined);
   const add = (id: string, d: number) => { if (locked) return; setCart((c) => { const q = Math.max(0, Math.round(((c[id] ?? 0) + d) * 1000) / 1000); const { [id]: _drop, ...rest } = c; return q > 0 ? { ...c, [id]: q } : rest; }); };
   // Typed quantity (e.g. 0.5 or 2.5). Tapping a product still adds exactly 1; this is only for when someone wants a half or other fraction.
   const setQty = (id: string, q: number) => { if (locked || !(q > 0)) return; setCart((c) => ({ ...c, [id]: Math.round(q * 1000) / 1000 })); };
@@ -148,6 +156,10 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
     } finally { setBusy(false); }
   }
 
+  const tileStyle = groupStyle(groupId, activeGroups);
+  addRef.current = add;
+  const onTileAdd = useCallback((id: string) => addRef.current(id, 1), []);
+
   function reset() { setCart({}); setServicePoint(emptyServicePoint()); setQuery(""); setClientKey(newKey()); setGroupId("all"); }
 
   return (
@@ -160,8 +172,8 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
             e.preventDefault();
             const code = query.trim().toLowerCase();
             const hit = findByCode(code);
-            if (hit) { add(String(hit._id), 1); setQuery(""); } else if (code && shown.length !== 1) toast.error(tr("Bidhaa haijapatikana."));
-            else if (shown.length === 1) { add(String(shown[0]._id), 1); setQuery(""); }
+            if (hit) { add(String(hit._id), 1); setQuery(""); } else if (code && matched.length !== 1) toast.error(tr("Bidhaa haijapatikana."));
+            else if (matched.length === 1) { add(String(matched[0]._id), 1); setQuery(""); }
           }} />
         <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label={tr("Makundi ya bidhaa")}>
           {[{ _id: "all", name: tr("Zote") }, ...activeGroups].map((g) => {
@@ -172,18 +184,14 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
           })}
         </div>
         <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
-          {shown.map((p) => {
-            const q = cart[String(p._id)] ?? 0;
-            const style = groupStyle(groupId, activeGroups);
-            return (
-              <button key={p._id} type="button" disabled={locked} onClick={() => add(String(p._id), 1)}
-                className={`relative flex min-h-[52px] min-w-0 flex-col justify-between rounded-lg border p-1.5 text-left transition active:scale-[0.98] disabled:opacity-60 ${q ? style.active : style.tile}`}>
-                <span className="line-clamp-2 break-words text-xs font-semibold leading-tight">{p.name}</span>
-                <span className="mt-1 text-[11px] font-medium text-muted-foreground">{money(p.sellingPrice)}</span>
-                {q > 0 && <span className="absolute right-1 top-1 rounded-full bg-primary px-1.5 text-[11px] leading-4 font-bold text-primary-foreground">{q}</span>}
-              </button>
-            );
-          })}
+          {shown.map((p) => (
+            <ProductTile key={p._id} id={String(p._id)} name={p.name} price={p.sellingPrice} qty={cart[String(p._id)] ?? 0} disabled={locked} styleSet={tileStyle} onAdd={onTileAdd} />
+          ))}
+          {matched.length > shown.length && (
+            <Button type="button" variant="outline" className="col-span-full h-10" onClick={() => setPageState({ key: filterKey, limit: limit + PAGE * 2 })}>
+              {tr("Onyesha zaidi")} ({shown.length}/{matched.length})
+            </Button>
+          )}
           {products && shown.length === 0 && <p className="col-span-full rounded-xl border p-5 text-sm text-muted-foreground">{tr("Hakuna bidhaa kwenye kundi hili.")}</p>}
         </div>
       </div>
@@ -252,3 +260,18 @@ function QtyBox({ value, disabled, onCommit }: { value: number; disabled?: boole
     />
   );
 }
+
+/** One product tile. Memoised: tapping a product only re-draws that tile, not the other thousands. */
+const ProductTile = memo(function ProductTile({ id, name, price, qty, disabled, styleSet, onAdd }: {
+  id: string; name: string; price: number; qty: number; disabled: boolean;
+  styleSet: { tile: string; active: string }; onAdd: (id: string) => void;
+}) {
+  return (
+    <button type="button" disabled={disabled} onClick={() => onAdd(id)}
+      className={`relative flex min-h-[52px] min-w-0 flex-col justify-between rounded-lg border p-1.5 text-left transition active:scale-[0.98] disabled:opacity-60 ${qty ? styleSet.active : styleSet.tile}`}>
+      <span className="line-clamp-2 break-words text-xs font-semibold leading-tight">{name}</span>
+      <span className="mt-1 text-[11px] font-medium text-muted-foreground">{money(price)}</span>
+      {qty > 0 && <span className="absolute right-1 top-1 rounded-full bg-primary px-1.5 text-[11px] leading-4 font-bold text-primary-foreground">{qty}</span>}
+    </button>
+  );
+});
