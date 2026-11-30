@@ -120,6 +120,7 @@ function OfficeRow({ office }: { office: Office }) {
   const branches = useQuery(api.tenants.listBranches, { tenantId: office._id });
   const add = useMutation(api.tenants.addDepartment);
   const remove = useMutation(api.tenants.removeDepartment);
+  const rename = useMutation(api.tenants.renameDepartment);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -136,7 +137,8 @@ function OfficeRow({ office }: { office: Office }) {
         <div className="mb-1 flex flex-wrap gap-1 text-xs">
           {branches === undefined ? "…" : branches.filter((b) => b.isActive).length === 0 ? <span className="text-muted-foreground">{tr("Hakuna idara")}</span> : branches.filter((b) => b.isActive).map((b) => (
             <span key={b._id} className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5">{b.name}
-              <button type="button" className="cursor-pointer text-muted-foreground hover:text-destructive" aria-label={tr("Ondoa")} onClick={async () => { setError(""); try { await remove({ branchId: b._id }); } catch (err) { setError(errorText(err, "Imeshindikana kuondoa idara.")); } }}><X className="h-3 w-3" /></button>
+              <button type="button" className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={tr("Hariri")} title={tr("Hariri")} onClick={async () => { const n = window.prompt(tr("Jina jipya la idara"), b.name)?.trim(); if (!n || n === b.name) return; setError(""); try { await rename({ branchId: b._id, name: n }); } catch (err) { setError(errorText(err, "Imeshindikana kubadili jina.")); } }}><Pencil className="h-3 w-3" /></button>
+              <button type="button" className="cursor-pointer text-muted-foreground hover:text-destructive" aria-label={tr("Ondoa")} onClick={async () => { setError(""); try { await remove({ branchId: b._id }); } catch (err) { const msg = errorText(err, "Imeshindikana kuondoa idara."); if (window.confirm(`${msg}\n\n${tr("Ifiche hata hivyo? Rekodi zote zinabaki salama kwenye mfumo, lakini idara haitaonekana tena kwenye menyu.")}`)) { try { await remove({ branchId: b._id, force: true }); } catch (err2) { setError(errorText(err2, "Imeshindikana kuondoa idara.")); } } } }}><X className="h-3 w-3" /></button>
             </span>
           ))}
         </div>

@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
-import { X, Plus } from "lucide-react";
+import { X, Plus, Pencil } from "lucide-react";
 import { ALL_MODULE_KEYS, MODULE_PRESETS } from "@/convex/permissions";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -22,6 +22,7 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
   const branches = useQuery(api.tenants.listBranches, { tenantId });
   const addDepartment = useMutation(api.tenants.addDepartment);
   const removeDepartment = useMutation(api.tenants.removeDepartment);
+  const renameDepartment = useMutation(api.tenants.renameDepartment);
   const [deptName, setDeptName] = useState("");
   const [deptBusy, setDeptBusy] = useState(false);
   async function addDept() {
@@ -34,8 +35,23 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
   }
   async function removeDept(branchId: Id<"branches">) {
     setDeptBusy(true);
-    try { await removeDepartment({ branchId }); }
-    catch (err) { toast.error(errorText(err, "Imeshindikana kuondoa idara.")); }
+    try { await removeDepartment({ branchId }); toast.success(tr("Idara imeondolewa.")); }
+    catch (err) {
+      const msg = errorText(err, "Imeshindikana kuondoa idara.");
+      // The department has records or tied users: Super Admin may still hide it (records stay stored).
+      if (window.confirm(`${msg}\n\n${tr("Ifiche hata hivyo? Rekodi zote zinabaki salama kwenye mfumo, lakini idara haitaonekana tena kwenye menyu.")}`)) {
+        try { await removeDepartment({ branchId, force: true }); toast.success(tr("Idara imeondolewa.")); }
+        catch (err2) { toast.error(errorText(err2, "Imeshindikana kuondoa idara.")); }
+      }
+    }
+    finally { setDeptBusy(false); }
+  }
+  async function renameDept(branchId: Id<"branches">, current: string) {
+    const n = window.prompt(tr("Jina jipya la idara"), current)?.trim();
+    if (!n || n === current) return;
+    setDeptBusy(true);
+    try { await renameDepartment({ branchId, name: n }); toast.success(tr("Jina la idara limebadilishwa.")); }
+    catch (err) { toast.error(errorText(err, "Imeshindikana kubadili jina.")); }
     finally { setDeptBusy(false); }
   }
   const [name, setName] = useState("");
@@ -138,7 +154,7 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
         <p className="text-xs opacity-80">{tr("Mfano: biashara moja ina Bar, Lounge na Jiko. Kila idara ina stock, mauzo na hesabu zake; mmiliki anaweza kuona ripoti za pamoja.")}</p>
         <div className="flex flex-wrap gap-1.5">
           {branches === undefined ? <span className="text-xs opacity-80">{tr("Inapakia…")}</span> : branches.filter((b) => b.isActive).length === 0 ? <span className="text-xs opacity-80">{tr("Hakuna idara")}</span> : branches.filter((b) => b.isActive).map((b) => (
-            <span key={b._id} className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs">{b.name}
+            <span key={b._id} className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs">{b.name}<button type="button" disabled={deptBusy} aria-label={tr("Hariri")} title={tr("Hariri")} className="cursor-pointer opacity-80 hover:opacity-100" onClick={() => void renameDept(b._id, b.name)}><Pencil className="h-3.5 w-3.5" /></button>
               <button type="button" disabled={deptBusy} aria-label={tr("Ondoa")} title={tr("Ondoa")} className="cursor-pointer opacity-80 hover:opacity-100" onClick={() => void removeDept(b._id)}><X className="h-3.5 w-3.5" /></button>
             </span>
           ))}
