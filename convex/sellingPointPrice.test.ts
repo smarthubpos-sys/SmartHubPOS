@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
@@ -28,7 +28,7 @@ const orders = async (t: Awaited<ReturnType<typeof setup>>["t"]) => t.run(async 
 describe("Selling Point: change the sale price (special permission per business)", () => {
   it("is OFF by default: the product price is used and a typed different price is refused", async () => {
     const { t, tenantId, asBoss, asWaiter, bia } = await setup();
-    expect((await asBoss.query(api.tenants.getEditable, { tenantId })).sellingPointPriceChangeEnabled).toBe(false);
+    expect((await asBoss.query(api.tenants.getEditable, { tenantId }))?.sellingPointPriceChangeEnabled).toBe(false);
     await expect(asWaiter.mutation(api.waiterOrders.submit, { clientKey: "key-price-0001", mode: "send", lines: [{ productId: bia, qty: 1, unitPrice: 1500 }] })).rejects.toThrow(/haijaruhusiwa kubadilisha bei/);
     expect(await orders(t)).toHaveLength(0);
     // The product's own price (or no price at all) is always fine.
@@ -40,7 +40,7 @@ describe("Selling Point: change the sale price (special permission per business)
     const { t, tenantId, asBoss, asWaiter, bia } = await setup();
     await expect(asWaiter.mutation(api.tenants.update, { tenantId, ...base, sellingPointPriceChangeEnabled: true })).rejects.toThrow();
     await asBoss.mutation(api.tenants.update, { tenantId, ...base, sellingPointPriceChangeEnabled: true });
-    expect((await asBoss.query(api.tenants.getEditable, { tenantId })).sellingPointPriceChangeEnabled).toBe(true);
+    expect((await asBoss.query(api.tenants.getEditable, { tenantId }))?.sellingPointPriceChangeEnabled).toBe(true);
     await asWaiter.mutation(api.waiterOrders.submit, { clientKey: "key-price-0003", mode: "send", lines: [{ productId: bia, qty: 2, unitPrice: 1500 }] });
     const [o] = await orders(t);
     expect(o.lines[0]).toMatchObject({ unitPrice: 1500, lineTotal: 3000 });
@@ -53,8 +53,8 @@ describe("Selling Point: change the sale price (special permission per business)
     const { tenantId, asBoss } = await setup();
     await asBoss.mutation(api.tenants.update, { tenantId, ...base, sellingPointPriceChangeEnabled: true });
     await asBoss.mutation(api.tenants.update, { tenantId, ...base, name: "Bar 2" });
-    expect((await asBoss.query(api.tenants.getEditable, { tenantId })).sellingPointPriceChangeEnabled).toBe(true);
+    expect((await asBoss.query(api.tenants.getEditable, { tenantId }))?.sellingPointPriceChangeEnabled).toBe(true);
     await asBoss.mutation(api.tenants.update, { tenantId, ...base, sellingPointPriceChangeEnabled: false });
-    expect((await asBoss.query(api.tenants.getEditable, { tenantId })).sellingPointPriceChangeEnabled).toBe(false);
+    expect((await asBoss.query(api.tenants.getEditable, { tenantId }))?.sellingPointPriceChangeEnabled).toBe(false);
   });
 });
