@@ -291,6 +291,36 @@ export const stockRegisters = query({
 });
 
 
+/**
+ * LIGHT query for the Stock Taking screen. It returns ONLY what that screen draws: the countable products, the groups and the
+ * adjustments of the history period. It never reads invoices, invoice lines, receipts or stock movements (stockRegisters does, for
+ * its earnings and movement tables), so it opens fast and is not re-run by every sale. The quantity "on the chosen day" comes from stockTakeDay.
+ */
+export const stockTakeSheet = query({
+  args: { startDate: v.string(), endDate: v.string() },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.view", "stock");
+    const [productsRaw, groupsRaw, unitsRaw] = await Promise.all([
+      scopedRows(ctx, user, "products"), scopedRows(ctx, user, "productGroups"), scopedRows(ctx, user, "unitsOfMeasure"),
+    ]);
+    const allProducts = filterScoped(user, productsRaw);
+    const groups = filterScoped(user, groupsRaw);
+    const groupName = new Map(groups.map((g) => [String(g._id), g.name]));
+    const unitName = new Map(filterScoped(user, unitsRaw).map((u) => [String(u._id), u.name]));
+    const pById = new Map(allProducts.map((p) => [String(p._id), p]));
+    const products = allProducts.filter((p) => p.isActive && !isMenuItem(p)).map((p) => ({
+      _id: p._id, itemCode: p.itemCode, name: p.name, barcode: p.barcode ?? "",
+      groupId: p.groupId, groupName: p.groupId ? groupName.get(String(p.groupId)) ?? "—" : "—", unitName: p.unitId ? unitName.get(String(p.unitId)) ?? "Unit" : "Unit",
+      currentQty: p.currentQty, sellingPrice: p.sellingPrice, cost: costOf(p), isActive: p.isActive, isMenuItem: false as const,
+    })).sort((x, y) => x.name.localeCompare(y.name));
+    // Only the adjustments inside the chosen period are read (by date), not the whole adjustment history of the business.
+    const adjRaw = await ctx.db.query("stockAdjustments").withIndex("by_date", (q) => q.gte("adjustmentDate", a.startDate).lte("adjustmentDate", a.endDate)).collect();
+    const adjustments = filterScoped(user, adjRaw).sort((x, y) => y.adjustmentDate.localeCompare(x.adjustmentDate))
+      .map((x) => ({ _id: x._id, date: x.adjustmentDate, productName: pById.get(String(x.productId))?.name ?? "Bidhaa", itemCode: pById.get(String(x.productId))?.itemCode ?? "—", qtyBefore: x.qtyBefore, counted: x.qtyAfter, difference: x.adjustmentQty, reason: x.reason, reference: x.reference ?? "", status: x.status, cost: costOf(pById.get(String(x.productId))) }));
+    return { products, groups: groups.map((g) => ({ _id: g._id, name: g.name })), adjustments };
+  },
+});
+
 /** Historical inventory valuation reconstructed from dated stock movements using FIFO layers. */
 export const historicalStockValue = query({
   args: { asOfDate: v.string(), groupId: v.optional(v.id("productGroups")) },

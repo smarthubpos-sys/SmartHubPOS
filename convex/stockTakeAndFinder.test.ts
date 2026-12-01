@@ -67,6 +67,12 @@ describe("Stock take: count many products, correct only the differences", () => 
     // the history report shows the stock take number
     const reg = await manager.query(api.inventory.stockRegisters, { startDate: DAY, endDate: DAY, light: true });
     expect(reg.adjustments.map((x) => x.reference)).toEqual([r.reference, r.reference]);
+    // the light sheet the Stock Taking screen opens with gives the same history and the same countable products, without the heavy reports
+    const sheet = await manager.query(api.inventory.stockTakeSheet, { startDate: DAY, endDate: DAY });
+    expect(sheet.adjustments.map((x) => x.reference)).toEqual([r.reference, r.reference]);
+    expect(sheet.products.map((p) => String(p._id)).sort()).toEqual([ids.bia, ids.soda, ids.maji].map(String).sort());
+    expect(sheet).not.toHaveProperty("movements");
+    expect(sheet).not.toHaveProperty("earnings");
   });
 
   it("refuses the whole take (nothing saved) when a line is invalid, and refuses people without the stock right", async () => {

@@ -38,6 +38,7 @@ export const STOCKTAKE_DICT: Record<string, { sw: string; en: string }> = {
   "Thamani ya stock kwa bidhaa": { sw: "Thamani ya stock kwa bidhaa", en: "Stock value by product" },
   "Thamani ya cost inatumia gharama ya wastani (weighted average) ya kila bidhaa; thamani ya bei inatumia bei ya kuuzia. Bidhaa zimepangwa kuanzia yenye thamani kubwa.": { sw: "Thamani ya cost inatumia gharama ya wastani (weighted average) ya kila bidhaa; thamani ya bei inatumia bei ya kuuzia. Bidhaa zimepangwa kuanzia yenye thamani kubwa.", en: "Cost value uses each product's weighted average cost; price value uses the selling price. Products are sorted from the highest value." },
   "Count shelves, compare and correct stock": { sw: "Count shelves, compare and correct stock", en: "Count shelves, compare and correct stock" },
+  "Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.": { sw: "Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", en: "Showing {0} of {1}. Use search / group to narrow down." },
   "Value of stock at cost and selling price": { sw: "Value of stock at cost and selling price", en: "Value of stock at cost and selling price" },
   "Tafuta invoice kwa namba, jina la mteja au mhudumu": { sw: "Tafuta invoice kwa namba, jina la mteja au mhudumu", en: "Search invoice by number, customer or waiter name" },
 };

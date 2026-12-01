@@ -13,6 +13,7 @@ import { printElement } from "@/lib/print-area.ts";
 import { useStockRights } from "@/hooks/use-stock-rights.ts";
 
 const selectClass = "h-10 rounded-md border bg-background px-3";
+const PAGE = 100;
 const loading = <div className="p-6 text-sm text-muted-foreground">{tr("Inapakia taarifa za stock…")}</div>;
 
 /* ───────────────────────── Stock Taking (active): count, compare, correct ───────────────────────── */
@@ -27,12 +28,12 @@ export function StockTakeScreen() {
   const [end, setEnd] = useState(today());
   const [appliedStart, setAppliedStart] = useState(monthStart());
   const [appliedEnd, setAppliedEnd] = useState(today());
-  const data = useQuery(api.inventory.stockRegisters, { startDate: appliedStart, endDate: appliedEnd, light: true });
+  const data = useQuery(api.inventory.stockTakeSheet, { startDate: appliedStart, endDate: appliedEnd }); // light: products + groups + adjustments only (no invoices / movements / earnings)
   const rights = useStockRights();
   const stockTake = useMutation(api.inventory.stockTake);
-  const staff = useQuery(api.inventory.sellableStaff, {});
   const [sell, setSell] = useState(false);
   const [sellTo, setSellTo] = useState("");
+  const staff = useQuery(api.inventory.sellableStaff, sell ? {} : "skip"); // the staff list is only needed once "Uza upungufu" is ticked
   const [counted, setCounted] = useState<Record<string, string>>({});
   const [group, setGroup] = useState("");
   const [search, setSearch] = useState("");
@@ -40,6 +41,7 @@ export function StockTakeScreen() {
   const [date, setDate] = useState(today());
   const [title, setTitle] = useState(tr("Stock take"));
   const [busy, setBusy] = useState(false);
+  const [limit, setLimit] = useState(PAGE); // thousands of rows with an input each make the page crawl: draw a page at a time
   const sheetRef = useRef<HTMLDivElement>(null);
   const day = useQuery(api.stockDaily.stockTakeDay, { date }); // light: only the movements from the chosen day onwards
   const dayRows = useMemo(() => new Map((day ?? []).map((r) => [r.productId, r])), [day]);
@@ -62,6 +64,7 @@ export function StockTakeScreen() {
   const shown = lines.filter(({ p, diff, has }) => (!group || p.groupId === group)
     && (!search.trim() || `${p.name} ${p.itemCode} ${p.barcode}`.toLowerCase().includes(search.trim().toLowerCase()))
     && (!onlyDiff || (has && Math.abs(diff) > 1e-9)));
+  const visible = shown.slice(0, limit);
   const entered = lines.filter((l) => l.has);
   const different = entered.filter((l) => Math.abs(l.diff) > 1e-9);
   const shortage = round2(different.filter((l) => l.diff < 0).reduce((n, l) => n + l.value, 0));
@@ -110,9 +113,9 @@ export function StockTakeScreen() {
             <Button type="button" variant="outline" size="sm" onClick={() => setDate(new Date(Date.parse(`${today()}T00:00:00Z`) - 86400000).toISOString().slice(0, 10))}>{tr("Jana")}</Button>
             <Button type="button" variant="outline" size="sm" onClick={() => setDate(today())}>{tr("Leo")}</Button>
             <label className="grid gap-1 text-xs">{tr("Group")}
-              <select className={selectClass} value={group} onChange={(e) => setGroup(e.target.value)}><option value="">{tr("Zote")}</option>{data.groups.map((g) => <option key={g._id} value={g._id}>{g.name}</option>)}</select>
+              <select className={selectClass} value={group} onChange={(e) => { setGroup(e.target.value); setLimit(PAGE); }}><option value="">{tr("Zote")}</option>{data.groups.map((g) => <option key={g._id} value={g._id}>{g.name}</option>)}</select>
             </label>
-            <label className="grid gap-1 text-xs">{tr("Tafuta bidhaa")}<Input className="w-48" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={tr("jina / code / barcode")} /></label>
+            <label className="grid gap-1 text-xs">{tr("Tafuta bidhaa")}<Input className="w-48" value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE); }} placeholder={tr("jina / code / barcode")} /></label>
             <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} />{tr("Zenye tofauti tu")}</label>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -124,7 +127,7 @@ export function StockTakeScreen() {
           <div className="flex flex-wrap gap-2 print:hidden">
             <Button variant="outline" size="sm" onClick={() => setCounted((o) => ({ ...o, ...Object.fromEntries(shown.filter((l) => !l.has).map(({ p }) => [p._id, String(sysQty(String(p._id)))])) }))}>{tr("Jaza kiasi cha mfumo kwa zilizobaki")}</Button>
             <Button variant="outline" size="sm" onClick={() => setCounted({})}>{tr("Futa hesabu zote")}</Button>
-            <Button variant="outline" size="sm" onClick={() => printElement(sheetRef.current, "A4")}><Printer className="mr-1 h-4 w-4" />{tr("Chapisha karatasi ya kuhesabia")}</Button>
+            <Button variant="outline" size="sm" onClick={() => { setLimit(Infinity); window.setTimeout(() => { printElement(sheetRef.current, "A4"); setLimit(PAGE); }, 150); }}><Printer className="mr-1 h-4 w-4" />{tr("Chapisha karatasi ya kuhesabia")}</Button>
             <Button size="sm" disabled={busy || !entered.length} onClick={() => void submit()}>{busy ? tr("Inahifadhi…") : tr("Hifadhi Stock Take")}</Button>
           </div>
           <div ref={sheetRef} className="max-h-[32rem] overflow-auto rounded-md border">
@@ -133,7 +136,7 @@ export function StockTakeScreen() {
               <thead className="sticky top-0 bg-muted/60"><tr>{[tr("Code"), tr("Bidhaa"), tr("Group"), tr("Mwanzo"), tr("Imeingia"), tr("Mauzo"), tr("Mfumo"), tr("Iliyohesabiwa"), tr("Tofauti"), tr("Thamani ya tofauti")].map((h, i) => <th key={h} className={`p-2 font-semibold ${i >= 3 ? "text-right" : ""}`}>{h}</th>)}</tr></thead>
               <tbody>
                 {shown.length === 0 && <tr><td colSpan={10} className="p-3 text-muted-foreground">{tr("Hakuna bidhaa inayolingana.")}</td></tr>}
-                {shown.map(({ p, has, diff, value }) => (
+                {visible.map(({ p, has, diff, value }) => (
                   <tr key={p._id} className="border-t">
                     <td className="p-2 text-muted-foreground">{p.itemCode}</td>
                     <td className="p-2 font-medium">{p.name}</td>
@@ -150,6 +153,13 @@ export function StockTakeScreen() {
               </tbody>
             </table>
           </div>
+          {shown.length > visible.length && (
+            <div className="flex flex-wrap items-center gap-2 text-sm print:hidden">
+              <span className="text-muted-foreground">{tr("Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", [visible.length, shown.length])}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setLimit((n) => n + PAGE)}>{tr("Onyesha zaidi")}</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setLimit(Infinity)}>{tr("Onyesha zote")}</Button>
+            </div>
+          )}
           <div className="space-y-3 rounded-lg border bg-muted/30 p-3 print:hidden">
             <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={sell} onChange={(e) => setSell(e.target.checked)} />{tr("Uza upungufu (bei ya kuuzia)")}</label>
             <p className="text-xs text-muted-foreground">{tr("Bidhaa zenye upungufu zinauzwa kwa mtumiaji utakayemchagua, kwa bei ya kuuzia. Deni linaingia kwenye akaunti yake; cashier analipokea kupitia \"Pokea fedha za wahudumu\". Ziada haiuzwi: inaongezwa kwenye stock tu.")}</p>
