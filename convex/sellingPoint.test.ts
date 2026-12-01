@@ -308,12 +308,15 @@ describe("Selling Point: Invoice Finder actions", () => {
       orderId: created.orderId,
       reason: "Jaribio la kufuta",
     });
-    const cancelled = await t.run(async (ctx) => ctx.db.get("waiterOrders", created.orderId));
-    expect(cancelled?.status).toBe("cancelled");
-    expect(cancelled?.invoiceNo).toBe(before?.invoiceNo);
+    const deleted = await t.run(async (ctx) => ctx.db.get("waiterOrders", created.orderId));
+    expect(deleted).toBeNull(); // the bill is removed for good: no "cancelled" record is left
     expect(await qty(bia)).toBe(10);
+    await t.run(async (ctx) => {
+      const left = (await ctx.db.query("stockMovements").collect()).filter(m => m.referenceType === "waiterOrder" && m.referenceId === String(created.orderId));
+      expect(left).toHaveLength(0); // its stock history is gone too
+    });
     const history = await asEditor.query(api.waiterOrders.searchBillsForFinder, { search: before!.invoiceNo! });
-    expect(history).toHaveLength(0); // a deleted bill disappears from the finder (the record stays in the database)
+    expect(history).toHaveLength(0); // a deleted bill is not found any more
   });
 
   it("a product can be removed from a bill (its stock returns) and the bill date can be corrected", async () => {

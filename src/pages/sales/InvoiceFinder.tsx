@@ -179,7 +179,7 @@ function SellingPointBillActions({
     setBusy(true);
     try {
       await cancelBill({ orderId: bill._id, reason, refundPayment: bill.hasPayment || undefined });
-      toast.success(tr("Invoice imebatilishwa; historia imehifadhiwa."));
+      toast.success(tr("Invoice imefutwa kabisa."));
       setConfirmCancel(false);
     } catch (error) { toast.error(errorText(error)); }
     finally { setBusy(false); }
@@ -236,8 +236,8 @@ function SellingPointBillActions({
       )}
       {confirmCancel && (
         <div className="mt-2 w-full space-y-2 rounded-md border border-destructive/40 p-3">
-          <p className="text-xs">{bill.hasPayment ? tr("Bili itabatilishwa, stock itarudishwa na malipo ya {0} yatarudishwa. Rekodi na namba ya invoice vitahifadhiwa.", [fmt(bill.paidAmount)]) : tr("Bili itabatilishwa na stock itarudishwa. Rekodi na namba ya invoice vitahifadhiwa.")}</p>
-          <Input value={reason} onChange={e => setReason(e.target.value)} placeholder={tr("Sababu ya kubatilisha")} />
+          <p className="text-xs">{bill.hasPayment ? tr("Bili itafutwa kabisa, stock itarudishwa na malipo ya {0} yatarudishwa. Haitabaki kwenye historia wala ripoti.", [fmt(bill.paidAmount)]) : tr("Bili itafutwa kabisa na stock itarudishwa. Haitabaki kwenye historia wala ripoti.")}</p>
+          <Input value={reason} onChange={e => setReason(e.target.value)} placeholder={tr("Sababu ya kufuta")} />
           <div className="flex gap-2">
             <Button size="sm" variant="destructive" disabled={busy || !reason.trim()} onClick={() => void cancel()}>{tr("Thibitisha kufuta")}</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmCancel(false)}>{tr("Ghairi")}</Button>

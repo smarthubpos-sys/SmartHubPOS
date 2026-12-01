@@ -237,9 +237,7 @@ describe("Invoice Finder: a bill received or paid by mistake can be cancelled / 
     await asBoss.mutation(api.waiterOrders.cancelBillFromFinder, { orderId: a.orderId, reason: "Alilipishwa kimakosa", refundPayment: true });
 
     const order = await t.run(async (ctx) => ctx.db.get("waiterOrders", a.orderId));
-    expect(order?.status).toBe("cancelled");
-    expect(order?.paidAmount).toBe(0);
-    expect(order?.settledAt).toBeUndefined();
+    expect(order).toBeNull(); // deleted for good, after the money was given back
     const receipts = await t.run(async (ctx) => ctx.db.query("waiterCollections").collect());
     expect(receipts).toHaveLength(1);
     expect(receipts[0].total).toBe(0);
@@ -307,7 +305,7 @@ describe("Invoice Finder: a bill received or paid by mistake can be cancelled / 
     const a = await send(asWaiter, "refund-5-abcdefg", productId, 1);
     await t.run(async (ctx) => ctx.db.patch("waiterOrders", a.orderId, { status: "accepted", handledAt: new Date().toISOString() }));
     await asBoss.mutation(api.waiterOrders.cancelBillFromFinder, { orderId: a.orderId, reason: "Imerudi" });
-    expect((await t.run(async (ctx) => ctx.db.get("waiterOrders", a.orderId)))?.status).toBe("cancelled");
+    expect(await t.run(async (ctx) => ctx.db.get("waiterOrders", a.orderId))).toBeNull();
   });
 
   it("a closed accounting period blocks the refund and nothing is written", async () => {

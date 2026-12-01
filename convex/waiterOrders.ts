@@ -1,12 +1,12 @@
 import { chosenUnitPrice, sellingPointPriceChangeEnabledFor } from "./sellingPointPriceSwitch";
 import { requireCustomerBillsEnabled } from "./customerBillsSwitch.ts";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { orderHasPayment, reverseOrderPayments } from "./waiterRefund";
 import { v, ConvexError } from "convex/values";
 import { surfaceError } from "./surfaceError";
 import { assertAutoProducible, autoProduceForSale, isMenuItem } from "./autoProduce";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCompanySettings, isManagerRole, isSuperAdmin, logAudit, normalizeRole, requirePermission, resolveWriteScope, roleHasPermission } from "./access";
+import { getCompanySettings, isManagerRole, logAudit, normalizeRole, requirePermission, resolveWriteScope, roleHasPermission } from "./access";
 import { resolveWaiterSettings, waiterOrdersAllowedFor } from "./waiterSettings";
 import { assertDate, assertPeriodOpen } from "./ledger";
 
@@ -105,6 +105,17 @@ async function restoreWaiterLotAllocations(ctx: MutationCtx, orderId: Id<"waiter
     const serials=await ctx.db.query("stockSerials").withIndex("by_product",q=>q.eq("productId",productId as Id<"products">)).collect();
     for(const serial of serials.filter(x=>x.reference===String(orderId)&&x.status==="sold")) await ctx.db.patch("stockSerials",serial._id,{status:"in_stock",soldDate:undefined,reference:serial.receivedReference});
   }
+}
+
+/**
+ * Deletes ONE Selling Point bill for good: its stock history, its lot allocations and the bill itself. Nothing stays behind as "cancelled".
+ * Call it only AFTER the money was given back (reverseOrderPayments) and the stock was restored: those steps keep the shelf and the ledger right.
+ * The admin audit log keeps one line (who deleted which bill).
+ */
+async function deleteWaiterOrderForever(ctx: MutationCtx, order: Doc<"waiterOrders">): Promise<void> {
+  for (const alloc of await ctx.db.query("stockLotAllocations").withIndex("by_waiter_order", q => q.eq("waiterOrderId", order._id)).collect()) await ctx.db.delete("stockLotAllocations", alloc._id);
+  for (const m of await ctx.db.query("stockMovements").withIndex("by_reference", q => q.eq("referenceType", "waiterOrder").eq("referenceId", String(order._id))).collect()) await ctx.db.delete("stockMovements", m._id);
+  await ctx.db.delete("waiterOrders", order._id);
 }
 
 /**
@@ -523,7 +534,7 @@ export const searchBillsForFinder = query({
     };
     return rows
       .filter(o => orderInScope(user, scope, o)
-        && (o.status !== "cancelled" || isSuperAdmin(user)) // deleted bills are hidden; only Super Admin still finds them
+        && o.status !== "cancelled" // a deleted bill is removed for good; only old records cancelled before this change are still hidden here
         && (!isWaiter(user.role) || o.branchId === scope.branchId)
         && (seesAll || billVisible(user, o))
         && (!!o.invoiceNo && wanted.has(o.invoiceNo) || hasWords(o.customerName) || (seesAll && hasWords(o.waiterName))))
@@ -658,7 +669,7 @@ export const editBillFromFinder = mutation({
   },
 });
 
-/** Cancel a Selling Point bill from Invoice Finder (if money was received it is given back first). The record and invoice number remain in history. */
+/** Delete a Selling Point bill from Invoice Finder for good (if money was received it is given back first). Stock goes back, and the bill, its stock history and its lot allocations are removed; no "cancelled" record is left. Only the admin audit log keeps a line. */
 export const cancelBillFromFinder = mutation({
   args: { orderId: v.id("waiterOrders"), reason: v.string(), refundPayment: v.optional(v.boolean()) }, // refundPayment: required when money was already received
   handler: async (ctx, args) => {
@@ -697,15 +708,32 @@ export const cancelBillFromFinder = mutation({
         }
       }
       if (order.stockDeducted) await restoreWaiterLotAllocations(ctx, order._id);
-      await ctx.db.patch("waiterOrders", order._id, {
-        status: "cancelled", stockDeducted: false, cancelledAt: now, cancelledBy: user._id, updatedAt: now,
-      });
+      await deleteWaiterOrderForever(ctx, order);
       await logAudit(ctx, user, {
-        action: "cancel_selling_point_bill", module: "sales", referenceId: String(order._id),
+        action: "delete_selling_point_bill", module: "sales", referenceId: String(order._id),
         referenceType: "waiterOrder", details: `${orderSnapshot(order)}; sababu: ${reason}${refund.refunded > 0 ? `; malipo yaliyorudishwa ${refund.refunded}` : ""}`,
       });
       return order._id;
     } catch (e) { throw surfaceError(e); }
+  },
+});
+
+/**
+ * One-off cleanup (run from the terminal, never from the app): Selling Point bills cancelled BEFORE deleting became permanent are still stored with status "cancelled".
+ * Their stock and money were already put back when they were cancelled, so only the records are removed here. Pass the business (tenantId) to clean one business at a time.
+ *   npx convex run waiterOrders:purgeCancelledBills '{"tenantId":"<id>"}'
+ */
+export const purgeCancelledBills = internalMutation({
+  args: { tenantId: v.id("tenants"), limit: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const take = Math.max(1, Math.min(a.limit ?? 50, 200));
+    const rows = await ctx.db.query("waiterOrders").withIndex("by_scope_status", q => q.eq("tenantId", a.tenantId)).collect();
+    const old = rows.filter(o => o.status === "cancelled").slice(0, take);
+    for (const o of old) {
+      if (orderHasPayment(o)) continue; // money still on a receipt: never delete silently
+      await deleteWaiterOrderForever(ctx, o);
+    }
+    return { removed: old.length, moreMayRemain: old.length === take };
   },
 });
 
