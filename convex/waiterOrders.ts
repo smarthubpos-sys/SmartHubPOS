@@ -1,3 +1,4 @@
+import { chosenUnitPrice, sellingPointPriceChangeEnabledFor } from "./sellingPointPriceSwitch";
 import { requireCustomerBillsEnabled } from "./customerBillsSwitch.ts";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import { orderHasPayment, reverseOrderPayments } from "./waiterRefund";
@@ -425,7 +426,7 @@ export const submit = mutation({
     customerName: v.optional(v.string()),
     tableNumber: v.optional(v.string()),
     notes: v.optional(v.string()),
-    lines: v.array(v.object({ productId: v.id("products"), qty: v.number(), discount: v.optional(v.number()) })),
+    lines: v.array(v.object({ productId: v.id("products"), qty: v.number(), discount: v.optional(v.number()), unitPrice: v.optional(v.number()) })), // unitPrice: only when the business was given the "change price" permission
   },
   handler: async (ctx, args) => {
     try {
@@ -441,23 +442,26 @@ export const submit = mutation({
     if (!waiterOrdersAllowedFor(user.role, settings)) throw new ConvexError("Selling Point imezimwa kwa biashara hii.");
     if (args.lines.length === 0) throw new ConvexError("Ongeza angalau bidhaa moja.");
 
-    const merged = new Map<string, { qty: number; discount: number }>(); // the same product tapped many times = one line
+    const priceAllowed = sellingPointPriceChangeEnabledFor(settings);
+    const merged = new Map<string, { pid: string; price?: number; qty: number; discount: number }>(); // the same product at the same price tapped many times = one line
     for (const l of args.lines) {
       if (!Number.isFinite(l.qty) || l.qty <= 0) throw new ConvexError("Kiasi cha bidhaa lazima kiwe zaidi ya sifuri.");
       const d = l.discount ?? 0;
       if (!Number.isFinite(d) || d < 0) throw new ConvexError("Punguzo la bei si sahihi.");
-      const prev = merged.get(String(l.productId));
-      merged.set(String(l.productId), { qty: (prev?.qty ?? 0) + l.qty, discount: (prev?.discount ?? 0) + d });
+      const k = `${String(l.productId)}|${l.unitPrice ?? ""}`;
+      const prev = merged.get(k);
+      merged.set(k, { pid: String(l.productId), price: l.unitPrice, qty: (prev?.qty ?? 0) + l.qty, discount: (prev?.discount ?? 0) + d });
     }
     const lines = [];
-    for (const [pid, { qty, discount }] of merged) {
+    for (const { pid, price, qty, discount } of merged.values()) {
       const product = await ctx.db.get("products", pid as Id<"products">);
       if (!product || product.isActive === false) throw new ConvexError("Bidhaa haipo au haifanyi kazi.");
       if (product.tenantId !== scope.tenantId || (scope.branchId && product.branchId && product.branchId !== scope.branchId)) throw new ConvexError("Huna ruhusa ya kutumia bidhaa hiyo kwenye tawi hili.");
       if (!Number.isFinite(product.sellingPrice) || product.sellingPrice < 0) throw new ConvexError("Bei ya bidhaa si sahihi.");
-      const gross = Math.round(qty * product.sellingPrice * 100) / 100;
+      const unitPrice = chosenUnitPrice(product, price, priceAllowed); // a price different from the product's is refused unless this business has the permission
+      const gross = Math.round(qty * unitPrice * 100) / 100;
       if (discount > gross + 1e-8) throw new ConvexError(`Punguzo la ${product.name} linazidi bei ya mstari.`);
-      lines.push({ productId: product._id, productName: product.name, qty, unitPrice: product.sellingPrice, ...(discount > 0 ? { discount } : {}), lineTotal: Math.round((gross - discount) * 100) / 100 });
+      lines.push({ productId: product._id, productName: product.name, qty, unitPrice, ...(discount > 0 ? { discount } : {}), lineTotal: Math.round((gross - discount) * 100) / 100 });
     }
     const now = new Date().toISOString();
     const invoiceNo = await allocateSellingPointInvoiceNo(ctx, user, scope.tenantId);

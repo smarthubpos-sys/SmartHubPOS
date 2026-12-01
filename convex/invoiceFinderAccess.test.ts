@@ -80,13 +80,13 @@ describe("Print, Edit and Cancel follow the user's rights", () => {
     expect([full?.canPrint, full?.canEdit, full?.canVoid]).toEqual([true, false, false]);
   });
 
-  it("Cancel: a cashier is refused and nothing changes; a manager cancels, stock returns and the invoice shows as cancelled", async () => {
+  it("Cancel: a cashier is refused and nothing changes; a manager cancels, stock returns and the invoice is deleted completely", async () => {
     const { t, as, sell, manager, cashier, product } = await setup();
     const inv = await sell(manager);
     await expect(as(cashier).mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" })).rejects.toThrow(/Forbidden|sales\.void/);
     expect((await t.run((ctx) => ctx.db.get("invoices", inv.invoiceId)))?.status).not.toBe("cancelled");
     await as(manager).mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" });
-    expect((await t.run((ctx) => ctx.db.get("invoices", inv.invoiceId)))?.status).toBe("cancelled");
+    expect(await t.run((ctx) => ctx.db.get("invoices", inv.invoiceId))).toBeNull(); // deleted for good, not kept as a void record
     expect((await t.run((ctx) => ctx.db.get("products", product)))?.currentQty).toBe(100);
     expect(await as(manager).query(api.sales.searchInvoices, { invoiceNo: "1" })).toEqual([]); // deleted invoices are hidden
   });

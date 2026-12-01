@@ -49,6 +49,8 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
   const branding = brandingFromSettings(settings as Parameters<typeof brandingFromSettings>[0]);
   const submit = useMutation(api.waiterOrders.submit);
   const counterSale = useMutation(api.waiterCollections.counterSale);
+  const business = useQuery(api.tenants.current);
+  const canChangePrice = business?.sellingPointPriceChangeEnabled === true; // special permission given per business by the Super Admin
   const methods = usePaymentMethods();
   const [payLines, setPayLines] = useState<SplitLine[]>(() => [newSplitLine(methods)]);
   const [printReceipt, setPrintReceipt] = useState<boolean>(readPrintReceiptChoice);
@@ -56,6 +58,7 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
 
   const [groupId, setGroupId] = useState<string>("all");
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [prices, setPrices] = useState<Record<string, number>>({}); // typed sale price per product (only used when the business has the permission)
   const [servicePoint, setServicePoint] = useState<ServicePoint>(emptyServicePoint());
   const [query, setQuery] = useState(""); // optional: name / item code / barcode (scanner types the code and presses Enter)
   const table = formatServicePoint(servicePoint, serviceWords());
@@ -72,8 +75,9 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
   const limit = pageState.key === filterKey ? pageState.limit : PAGE; // a new group / search starts from the first page again
   const shown = useMemo(() => matched.slice(0, limit), [matched, limit]);
   const byId = useMemo(() => new Map((products ?? []).map((p) => [String(p._id), p])), [products]);
-  const lines = Object.entries(cart).filter(([, q]) => q > 0).map(([id, qty]) => ({ id, qty, p: byId.get(id) })).filter((l) => !!l.p);
-  const total = lines.reduce((s, l) => s + l.qty * (l.p?.sellingPrice ?? 0), 0);
+  const priceFor = (id: string, fallback: number | undefined) => (canChangePrice && prices[id] !== undefined ? prices[id] : fallback ?? 0);
+  const lines = Object.entries(cart).filter(([, q]) => q > 0).map(([id, qty]) => ({ id, qty, p: byId.get(id), price: priceFor(id, byId.get(id)?.sellingPrice) })).filter((l) => !!l.p);
+  const total = lines.reduce((s, l) => s + l.qty * l.price, 0);
   const locked = busy;
 
   const addRef = useRef<(id: string, d: number) => void>(() => undefined);
@@ -102,10 +106,10 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
 
   // Customer display: what the customer sees follows the current order (items, quantities and total) as it grows.
   const displayOn = hardware.customerDisplay === true;
-  const displayKey = JSON.stringify(lines.map((l) => [l.p?.name, l.qty, l.p?.sellingPrice]));
+  const displayKey = JSON.stringify(lines.map((l) => [l.p?.name, l.qty, l.price]));
   useEffect(() => {
     if (!displayOn) return;
-    publishDisplay(buildDisplayState(branding.companyName ?? "", lines.map((l) => ({ name: l.p!.name, qty: l.qty, price: l.p!.sellingPrice })), hardware.customerDisplayMode === "numbers"));
+    publishDisplay(buildDisplayState(branding.companyName ?? "", lines.map((l) => ({ name: l.p!.name, qty: l.qty, price: l.price })), hardware.customerDisplayMode === "numbers"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayOn, displayKey, branding.companyName, hardware.customerDisplayMode]);
   useEffect(() => () => { if (displayOn) publishDisplay(emptyDisplay(branding.companyName ?? "")); // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,16 +119,17 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
     if (locked || lines.length === 0) return;
     setBusy(true);
     try {
-      const res = await submit({ clientKey, mode, tableNumber: table.trim() || undefined, lines: lines.map((l) => ({ productId: l.id as Id<"products">, qty: l.qty })) });
+      const res = await submit({ clientKey, mode, tableNumber: table.trim() || undefined, lines: lines.map((l) => ({ productId: l.id as Id<"products">, qty: l.qty, ...(canChangePrice && prices[l.id] !== undefined ? { unitPrice: prices[l.id] } : {}) })) });
       toast.success(res.duplicate ? tr("Oda hii ilishachakatwa tayari. Stock haikupunguzwa tena.") : counter ? tr("Oda imehifadhiwa kwenye akaunti yako. Pokea malipo baadaye kupitia \"Pokea fedha za wahudumu\". Stock imepunguzwa mara moja.") : mode === "send" ? tr("Oda imetumwa kwa cashier. Stock imepunguzwa mara moja.") : tr("Oda imehifadhiwa. Stock imepunguzwa mara moja."));
       // Clear the waiter workspace after the server confirms the order was saved.
       // The persisted order remains available in the cashier queue / Bills; failed submits keep the cart.
       setCart({});
+      setPrices({});
       setServicePoint(emptyServicePoint());
       setQuery("");
       setClientKey(newKey());
       if (mode === "print" && !res.duplicate) {
-        const ok = await printWaiterOrder({ customerName: "", waiterName: user?.name ?? user?.username ?? "", tableNumber: table.trim() || undefined, total, lines: lines.map((l) => ({ productName: l.p!.name, qty: l.qty, lineTotal: l.qty * l.p!.sellingPrice })) }, qzPrinterFrom(hardware), hardware.paperWidth, branding);
+        const ok = await printWaiterOrder({ customerName: "", waiterName: user?.name ?? user?.username ?? "", tableNumber: table.trim() || undefined, total, lines: lines.map((l) => ({ productName: l.p!.name, qty: l.qty, lineTotal: l.qty * l.price })) }, qzPrinterFrom(hardware), hardware.paperWidth, branding);
         if (!ok) toast.message(tr("Oda imehifadhiwa. Chapisha tena kupitia Bills (haipunguzi stock)."));
       }
     } catch (e) {
@@ -142,11 +147,11 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
     setBusy(true);
     try {
       const splits = toSplits(effectivePay, methods);
-      const res = await counterSale({ clientKey, tableNumber: table.trim() || undefined, lines: lines.map((l) => ({ productId: l.id as Id<"products">, qty: l.qty })), splits: splits as never });
+      const res = await counterSale({ clientKey, tableNumber: table.trim() || undefined, lines: lines.map((l) => ({ productId: l.id as Id<"products">, qty: l.qty, ...(canChangePrice && prices[l.id] !== undefined ? { unitPrice: prices[l.id] } : {}) })), splits: splits as never });
       toast.success(res.duplicate ? tr("Mauzo haya yalishachakatwa tayari. Stock haikupunguzwa tena.") : tr("Mauzo yamehifadhiwa na fedha zimepokelewa. Stock imepunguzwa mara moja."));
-      const sold = lines.map((l) => ({ name: l.p!.name, qty: l.qty, amount: l.qty * l.p!.sellingPrice }));
+      const sold = lines.map((l) => ({ name: l.p!.name, qty: l.qty, amount: l.qty * l.price }));
       const tableNo = table.trim() || undefined;
-      setCart({}); setServicePoint(emptyServicePoint()); setQuery(""); setClientKey(newKey()); setPayLines([newSplitLine(methods)]);
+      setCart({}); setPrices({}); setServicePoint(emptyServicePoint()); setQuery(""); setClientKey(newKey()); setPayLines([newSplitLine(methods)]);
       if (printReceipt && !res.duplicate) {
         const ok = await printPaymentReceipt({ receiptNo: String(res.collectionId ?? "").slice(-6).toUpperCase() || undefined, cashierName: user?.name ?? user?.username ?? "", tableNumber: tableNo, items: sold, payments: splits.map((p) => ({ method: p.method, amount: p.amount })), total: res.total }, qzPrinterFrom(hardware), hardware.paperWidth, branding);
         if (!ok) toast.message(tr("Mauzo yamehifadhiwa. Risiti haikuchapishwa; unaweza kuichapa tena kupitia Cashier > Zilizopokelewa leo."));
@@ -201,7 +206,7 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
         <ul className="max-h-[38vh] space-y-2 overflow-y-auto pr-1">
           {lines.map((l) => (
             <li key={l.id} className="flex items-center justify-between gap-2">
-              <div className="min-w-0"><div className="truncate text-sm font-medium">{l.p!.name}</div><div className="text-xs text-muted-foreground">{money(l.p!.sellingPrice)} × {l.qty} = {money(l.p!.sellingPrice * l.qty)}</div></div>
+              <div className="min-w-0"><div className="truncate text-sm font-medium">{l.p!.name}</div>{canChangePrice ? <div className="flex items-center gap-1 text-xs text-muted-foreground"><PriceBox key={l.price} value={l.price} original={l.p!.sellingPrice} disabled={locked} onCommit={(n) => setPrices((c) => { const { [l.id]: _drop, ...rest } = c; return n === undefined || n === l.p!.sellingPrice ? rest : { ...c, [l.id]: n }; })} /><span>× {l.qty} = {money(l.price * l.qty)}</span></div> : <div className="text-xs text-muted-foreground">{money(l.p!.sellingPrice)} × {l.qty} = {money(l.p!.sellingPrice * l.qty)}</div>}</div>
               <div className="flex shrink-0 items-center gap-1">
                 <Button type="button" size="icon" variant="outline" className="h-10 w-10" disabled={locked} aria-label={tr("Punguza")} onClick={() => add(l.id, -1)}>−</Button>
                 <QtyBox value={l.qty} disabled={locked} onCommit={(q) => setQty(l.id, q)} />
@@ -240,6 +245,18 @@ export default function SellingPoint({ counter = false }: { counter?: boolean } 
 }
 
 /** Quantity field for one cart line: shows the number, lets the cashier type a fraction such as 0.5 or 2.5 (a comma also works). */
+/** Sale price of one line. Only drawn when the Super Admin gave this business the "change price" permission. Empty box = the product's own price again. */
+function PriceBox({ value, original, disabled, onCommit }: { value: number; original: number; disabled?: boolean; onCommit: (n: number | undefined) => void }) {
+  const [text, setText] = useState(String(value));
+  const commit = () => {
+    const raw = text.trim();
+    if (raw === "") { onCommit(undefined); setText(String(original)); return; }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) { toast.error(tr("Bei si sahihi.")); setText(String(value)); return; }
+    onCommit(n);
+  };
+  return <Input type="number" inputMode="decimal" min={0} step="any" className="h-8 w-24 px-2 text-xs" value={text} disabled={disabled} aria-label={tr("Bei")} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
+}
 function QtyBox({ value, disabled, onCommit }: { value: number; disabled?: boolean; onCommit: (q: number) => void }) {
   const [text, setText] = useState(String(value));
   const [seen, setSeen] = useState(value);

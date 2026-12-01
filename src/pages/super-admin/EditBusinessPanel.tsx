@@ -63,6 +63,7 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
   const [waitressEnabled, setWaitressEnabled] = useState(false);
   const [waiterOrderMode, setWaiterOrderMode] = useState<"cashier" | "print">("cashier");
   const [customerBillsEnabled, setCustomerBillsEnabled] = useState(true);
+  const [priceChangeEnabled, setPriceChangeEnabled] = useState(false); // special permission: change the sale price at the Selling Point
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -79,6 +80,7 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
     setWaitressEnabled(data.waitressEnabled ?? false);
     setWaiterOrderMode(data.waiterOrderMode ?? "cashier");
     setCustomerBillsEnabled(data.customerBillsEnabled ?? true);
+    setPriceChangeEnabled(data.sellingPointPriceChangeEnabled === true);
     setLoaded(true);
   }
 
@@ -87,7 +89,7 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
     setBusy(true);
     try {
       const everything = ALL_MODULE_KEYS.every((k) => modules.includes(k));
-      await update({ tenantId, name, code, currency, maxUsers: maxUsers.trim() === "" ? null : Number(maxUsers), waiterEnabled, waitressEnabled, waiterOrderMode, customerBillsEnabled, ...(everything ? { allModules: true } : { modules }) });
+      await update({ tenantId, name, code, currency, maxUsers: maxUsers.trim() === "" ? null : Number(maxUsers), waiterEnabled, waitressEnabled, waiterOrderMode, customerBillsEnabled, sellingPointPriceChangeEnabled: priceChangeEnabled, ...(everything ? { allModules: true } : { modules }) });
       toast.success(tr("Biashara imesasishwa."));
       onDone?.();
     } catch (err) {
@@ -131,6 +133,11 @@ export default function EditBusinessPanel({ tenantId, onDone }: { tenantId: Id<"
             <Switch id="enable-customer-bills" checked={customerBillsEnabled} onCheckedChange={setCustomerBillsEnabled} aria-label={tr("Bili za wateja (Bills)")} />
           </div>
           {!customerBillsEnabled && <p className="text-xs opacity-80">{tr("Imezimwa: biashara hii haiwezi kutengeneza, kuchapisha wala kutuma bili za wateja.")}</p>}
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="enable-price-change" className="cursor-pointer">{tr("Ruhusa: kubadilisha bei kwenye Selling Point")}</label>
+            <Switch id="enable-price-change" checked={priceChangeEnabled} onCheckedChange={setPriceChangeEnabled} aria-label={tr("Ruhusa: kubadilisha bei kwenye Selling Point")} />
+          </div>
+          <p className="text-xs opacity-80">{priceChangeEnabled ? tr("Imewashwa: wauzaji wa biashara hii wanaweza kuandika bei tofauti wakati wa kuuza.") : tr("Imezimwa: biashara hii inauza kwa bei ya bidhaa tu.")}</p>
         </div>
           <label className="grid gap-1">
             {tr("Namna ya kutuma oda")}

@@ -60,7 +60,7 @@ describe("cancel invoice", () => {
 
     const r = await asMgr.mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la bei au kiasi" });
     expect(r.refunded).toBe(10000);
-    await expect(asMgr.mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" })).rejects.toThrow(/tayari imebatilishwa/);
+    await expect(asMgr.mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" })).rejects.toThrow(/haipatikani/); // the invoice is gone, not left as "cancelled"
     await expect(asMgr.mutation(api.sales.recordPayment, { invoiceId: inv.invoiceId, paymentDate: date, amount: 1000, paymentMethod: "cash" })).rejects.toThrow();
 
     const reg = await asMgr.query(api.sales.salesRegisters, { withLines: false });
@@ -71,6 +71,11 @@ describe("cancel invoice", () => {
     await t.run(async (ctx) => {
       const p = await ctx.db.get("products", productId);
       expect(p?.currentQty).toBe(100);
+      expect(await ctx.db.query("invoices").collect()).toHaveLength(0); // deleted for good: no void record
+      expect(await ctx.db.query("invoiceLines").collect()).toHaveLength(0);
+      expect(await ctx.db.query("customerPayments").collect()).toHaveLength(0);
+      expect(await ctx.db.query("journalEntries").collect()).toHaveLength(0); // sale and payment entries removed, nothing "cancelled" left in the ledger
+      expect(await ctx.db.query("stockMovements").collect().then((m) => m.filter((x) => x.referenceType === "invoice" || x.referenceType === "invoice_void"))).toHaveLength(0);
       const entries = await ctx.db.query("journalEntries").collect();
       for (const e of entries) expect(Math.abs(e.totalDebit - e.totalCredit)).toBeLessThan(0.01);
       // the cash account nets to zero (10,000 in, 10,000 refunded)

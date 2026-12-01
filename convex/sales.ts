@@ -1,5 +1,5 @@
 import { surfaceError } from "./surfaceError";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { v, type Infer, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
@@ -284,8 +284,8 @@ export const unpayInvoice = mutation({
 
 /**
  * Cancel a posted invoice made by mistake (only roles / users given the "sales.void" permission). Stock goes back, the sale and its cost are reversed in the ledger,
- * and any money already received on it is refunded from the SAME account(s) it was paid into. The invoice record is kept with status "cancelled"
- * (never deleted) and drops out of every Sales list, report, balance and total.
+ * and any money already received on it is refunded from the SAME account(s) it was paid into. The invoice record is deleted for good
+ * (no "cancelled" / void record is left) and disappears from every Sales list, report, balance and total.
  */
 export const voidInvoice = mutation({
   args: {
@@ -351,7 +351,6 @@ export const voidInvoice = mutation({
     const lines = await ctx.db.query("invoiceLines").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
     const payments = (await ctx.db.query("customerPayments").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect()).filter((p) => !p.voided);
     const refunded = money(payments.reduce((n, p) => n + p.amount, 0));
-    const today = new Date().toISOString().slice(0, 10);
 
     // 1. Stock back on the shelf, with a movement for the history.
     // Quantities already taken back by partial returns (returnItems) are already on the shelf: only the rest goes back now.
@@ -361,7 +360,6 @@ export const voidInvoice = mutation({
       const product = await ctx.db.get("products", l.productId); if (!product) continue;
       const balance = isMenuItem(product) ? 0 : product.currentQty + qty; // a menu item never keeps a quantity
       await ctx.db.patch("products", l.productId, { currentQty: balance });
-      await ctx.db.insert("stockMovements", { ...scope, movementDate: today, productId: l.productId, movementType: "sale_return", referenceId: String(a.invoiceId), referenceType: "invoice_void", qtyIn: qty, qtyOut: 0, runningBalance: balance, unitCost: l.costAtSale, clientId: invoice.clientId, notes: cancellationReason, createdBy: user._id });
       const serialsToRestore = await ctx.db.query("stockSerials").withIndex("by_product", (q) => q.eq("productId", l.productId)).collect();
       for (const serial of serialsToRestore.filter((x) => x.reference === String(a.invoiceId) && x.status === "sold").slice(0, Math.floor(qty))) {
         await ctx.db.patch("stockSerials", serial._id, { status: "in_stock", soldDate: undefined, reference: serial.receivedReference });
@@ -378,36 +376,81 @@ export const voidInvoice = mutation({
       }
     }
 
-    // 2. Ledger: reverse revenue, tax and cost of goods; clear what was still owed; refund each payment to its own account.
-    const receivable = await getSystemAccount(ctx, scope, "1100", "Accounts receivable", "asset");
-    const inventory = await getSystemAccount(ctx, scope, "1200", "Inventory", "asset");
-    const taxPayable = await getSystemAccount(ctx, scope, "2150", "Tax payable", "liability");
-    const revenue = await getSystemAccount(ctx, scope, "4000", "Sales revenue", "revenue");
-    const cogs = await getSystemAccount(ctx, scope, "5000", "Cost of goods sold", "expense");
-    const costTotal = roundMoney(lines.reduce((n, l) => n + stillSold(l) * l.costAtSale, 0));
-    const stillOwed = money(invoice.total - refunded);
-    const journalLines: Array<{ accountId: Id<"accounts">; debit: number; credit: number; description: string }> = [
-      { accountId: revenue, debit: money(invoice.total - invoice.taxAmount), credit: 0, description: "Sales revenue reversed" },
-      { accountId: taxPayable, debit: invoice.taxAmount, credit: 0, description: "Tax reversed" },
-      { accountId: inventory, debit: costTotal, credit: 0, description: "Inventory restored" },
-      { accountId: cogs, debit: 0, credit: costTotal, description: "Cost of goods sold reversed" },
-      { accountId: receivable, debit: 0, credit: stillOwed, description: "Customer receivable cleared" },
-    ];
-    // A payment row can be negative (a refund paid out by a partial return); it is put back on the account it left.
-    for (const p of payments) journalLines.push({ accountId: await methodAccount(ctx, scope, { methodId: p.paymentMethodId, method: p.paymentMethod }), debit: p.amount < 0 ? -p.amount : 0, credit: p.amount > 0 ? p.amount : 0, description: `Refund to customer - ${p.paymentMethod}` });
-    await postSystemJournal(ctx, { scope, userId: user._id, date: today, reference: `SALEVOID-${invoice.invoiceNo}`, description: `Cancelled invoice ${invoice.invoiceNo}${cancellationReason ? ` - ${cancellationReason}` : ""}`, sourceType: "sale_void", sourceId: String(a.invoiceId), lines: journalLines });
+    // 2. Remove the invoice for good: nothing stays behind as "cancelled" / void. Its ledger entries, payments, lines, returns and stock history are deleted.
+    // Closed periods stay closed: the invoice date and every payment date must fall in an open period.
+    await assertPeriodOpen(ctx, scope, invoice.invoiceDate);
+    const allPayments = await ctx.db.query("customerPayments").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
+    for (const day of new Set(allPayments.map((p) => p.paymentDate))) await assertPeriodOpen(ctx, scope, day);
+    await deleteInvoiceRecords(ctx, scope, invoice);
 
-    // 3. Mark everything cancelled and keep the dashboard totals in step.
-    for (const p of payments) await ctx.db.patch("customerPayments", p._id, { voided: true });
-    await ctx.db.patch("invoices", a.invoiceId, { status: "cancelled", amountPaid: 0, outstanding: 0, paymentStatus: "cancelled", notes: [invoice.notes, `Imebatilishwa ${today}${cancellationReason ? `: ${cancellationReason}` : ""}`].filter(Boolean).join(" | ") });
+    // 3. Keep the dashboard totals in step.
     await bumpStats(ctx, scope, { receivable: -money(invoice.outstanding), date: invoice.invoiceDate, sales: -invoice.total, invoices: -1 });
     // Cash collected is reported on the day each payment was made, so it is taken back on those same days.
     const paidByDay = new Map<string, number>(); for (const p of payments) paidByDay.set(p.paymentDate, money((paidByDay.get(p.paymentDate) ?? 0) + p.amount));
     for (const [day, amt] of paidByDay) if (amt) await bumpStats(ctx, scope, { date: day, collected: -amt });
-    await ctx.db.insert("auditLogs", { tenantId: scope.tenantId, userId: user._id, userName: user.name ?? user.email ?? "user", action: "void_invoice", module: "sales", referenceId: String(a.invoiceId), referenceType: "invoice", details: `Invoice ${invoice.invoiceNo} cancelled; total ${invoice.total}; refunded ${refunded}${cancellationReason ? `; ${cancellationReason}` : ""}`, timestamp: new Date().toISOString(), result: "success" });
+    // Only the admin audit trail keeps a line (who deleted what); no screen of Sales, Bills or Reports lists the invoice any more.
+    await ctx.db.insert("auditLogs", { tenantId: scope.tenantId, userId: user._id, userName: user.name ?? user.email ?? "user", action: "delete_invoice", module: "sales", referenceId: String(a.invoiceId), referenceType: "invoice", details: `Invoice ${invoice.invoiceNo} deleted; total ${invoice.total}; refunded ${refunded}${cancellationReason ? `; ${cancellationReason}` : ""}`, timestamp: new Date().toISOString(), result: "success" });
     return { invoiceNo: invoice.invoiceNo, refunded };
   },
 });
+
+/**
+ * One-off cleanup (run from the terminal, never from the app): invoices cancelled BEFORE deleting became permanent are still stored with status "cancelled".
+ * Their stock and money were already put back when they were cancelled, so only the records are removed here. Pass the business (tenantId) to clean one business at a time.
+ *   npx convex run sales:purgeCancelledInvoices '{"tenantId":"<id>"}'
+ */
+export const purgeCancelledInvoices = internalMutation({
+  args: { tenantId: v.id("tenants"), limit: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    // eslint-disable-next-line @convex-dev/no-filter-in-query -- one-off cleanup run by hand, never on a user request
+    const rows = (await ctx.db.query("invoices").filter((q) => q.and(q.eq(q.field("tenantId"), a.tenantId), q.eq(q.field("status"), "cancelled"))).take(Math.max(1, Math.min(a.limit ?? 50, 200))));
+    for (const inv of rows) await deleteInvoiceRecords(ctx, { tenantId: inv.tenantId, branchId: inv.branchId }, inv);
+    return { removed: rows.length, moreMayRemain: rows.length === Math.max(1, Math.min(a.limit ?? 50, 200)) };
+  },
+});
+
+
+/** Deletes every record that belongs to one invoice: ledger entries, payments, lines, returns, stock history, lot allocations, its place in a customer bill and the invoice itself. */
+async function deleteInvoiceRecords(ctx: MutationCtx, scope: { tenantId?: Id<"tenants">; branchId?: Id<"branches"> }, invoice: Doc<"invoices">): Promise<void> {
+  const a = { invoiceId: invoice._id };
+  const lines = await ctx.db.query("invoiceLines").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
+  const lotAllocations = await ctx.db.query("stockLotAllocations").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
+  const allPayments = await ctx.db.query("customerPayments").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
+    const returns = await ctx.db.query("salesReturns").withIndex("by_invoice", (q) => q.eq("invoiceId", a.invoiceId)).collect();
+    const refs = new Set<string>([`SALE-${invoice.invoiceNo}`, `SALEUNPAY-${invoice.invoiceNo}`, `SALEVOID-${invoice.invoiceNo}`]);
+    for (let n = 0; n <= (invoice.revision ?? 0) + 1; n++) refs.add(`SALEEDIT-${invoice.invoiceNo}-${n}`);
+    for (const r of returns) refs.add(`SALERET-${r.returnRef}`);
+    for (const p of allPayments) { refs.add(`PAY-${String(p._id)}`); refs.add(`PAYEDIT-${String(p._id)}`); refs.add(`PAYUNDO-${String(p._id)}`); }
+    for (const ref of refs) {
+      const entries = await ctx.db.query("journalEntries").withIndex("by_tenant_ref", (q) => q.eq("tenantId", scope.tenantId).eq("reference", ref)).collect();
+      for (const e of entries) {
+        if (e.branchId !== scope.branchId) continue;
+        for (const jl of await ctx.db.query("journalLines").withIndex("by_entry", (q) => q.eq("entryId", e._id)).collect()) await ctx.db.delete("journalLines", jl._id);
+        await ctx.db.delete("journalEntries", e._id);
+      }
+    }
+    // Stock history of this invoice (sale, correction, returns) goes too; the quantities were already put back on the shelf above.
+    for (const type of ["invoice", "invoice_edit", "invoice_void"]) {
+      for (const m of await ctx.db.query("stockMovements").withIndex("by_reference", (q) => q.eq("referenceType", type).eq("referenceId", String(a.invoiceId))).collect()) await ctx.db.delete("stockMovements", m._id);
+    }
+    for (const r of returns) {
+      for (const m of await ctx.db.query("stockMovements").withIndex("by_reference", (q) => q.eq("referenceType", "sales_return").eq("referenceId", String(r._id))).collect()) await ctx.db.delete("stockMovements", m._id);
+      for (const rl of await ctx.db.query("salesReturnLines").withIndex("by_return", (q) => q.eq("returnId", r._id)).collect()) await ctx.db.delete("salesReturnLines", rl._id);
+      await ctx.db.delete("salesReturns", r._id);
+    }
+    for (const alloc of lotAllocations) await ctx.db.delete("stockLotAllocations", alloc._id);
+    // A customer bill that held this invoice no longer lists it (an empty bill is removed).
+    if (invoice.customerBillId) {
+      const bill = await ctx.db.get("customerBills", invoice.customerBillId);
+      if (bill) {
+        const rest = bill.invoiceIds.filter((id) => String(id) !== String(a.invoiceId));
+        if (rest.length === 0) await ctx.db.delete("customerBills", bill._id); else await ctx.db.patch("customerBills", bill._id, { invoiceIds: rest });
+      }
+    }
+    for (const p of allPayments) await ctx.db.delete("customerPayments", p._id);
+    for (const l of lines) await ctx.db.delete("invoiceLines", l._id);
+    await ctx.db.delete("invoices", a.invoiceId);
+}
 
 /**
  * Lines of one invoice with what can still be returned (sold - already returned), the net unit value and the invoice's money position.
@@ -899,7 +942,7 @@ export const searchInvoices = query({
     const rights = await invoiceRights(ctx, user);
     const out = [];
     // Newest first across ALL matching customers, so the cut-off never drops a recent invoice of one customer in favour of an old one of another.
-    const newestFirst = [...found.values()].filter((inv) => inv.status !== "cancelled" || isSuperAdmin(user)).sort((x, y) => y.invoiceDate.localeCompare(x.invoiceDate) || y.invoiceNo.localeCompare(x.invoiceNo));
+    const newestFirst = [...found.values()].filter((inv) => inv.status !== "cancelled").sort((x, y) => y.invoiceDate.localeCompare(x.invoiceDate) || y.invoiceNo.localeCompare(x.invoiceNo));
     const clientNames = new Map<string, string>(), deptNames = new Map<string, string>(); // one read per customer / department, not per invoice
     for (const inv of newestFirst.slice(0, 2000)) {
       if (!clientNames.has(String(inv.clientId))) clientNames.set(String(inv.clientId), (await ctx.db.get("clients", inv.clientId))?.name ?? "—");

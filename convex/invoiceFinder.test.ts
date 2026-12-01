@@ -67,7 +67,7 @@ describe("invoice numbers", () => {
     expect(nos).toEqual(["00001", "00002", "00003"]);
   });
 
-  it("a cancelled invoice's number is never given to a new invoice", async () => {
+  it("a deleted invoice's number is never given to a new invoice", async () => {
     const { as, owner, client, product } = await setup();
     const first = await as(owner).mutation(api.sales.createInvoice, { clientId: client, invoiceDate: DAY, lines: [{ productId: product, qty: 1, unitPrice: 100 }] });
     await as(owner).mutation(api.sales.voidInvoice, { invoiceId: first.invoiceId, reason: "Kosa la kuingiza invoice" });
@@ -398,7 +398,7 @@ describe("correcting an invoice (edit)", () => {
   it("a cancelled invoice cannot be edited", async () => {
     const { as, owner, product, inv } = await sold();
     await as(owner).mutation(api.sales.voidInvoice, { invoiceId: inv.invoiceId, reason: "Kosa la kuingiza invoice" });
-    await expect(as(owner).mutation(api.sales.editInvoice, { invoiceId: inv.invoiceId, reason: "x", lines: [{ productId: product, qty: 1, unitPrice: 100 }] })).rejects.toThrow(/imebatilishwa/);
+    await expect(as(owner).mutation(api.sales.editInvoice, { invoiceId: inv.invoiceId, reason: "x", lines: [{ productId: product, qty: 1, unitPrice: 100 }] })).rejects.toThrow(/haipatikani/);
   });
 });
 
@@ -411,10 +411,10 @@ describe("cancelling (deleting) an invoice", () => {
     expect(r).toEqual({ invoiceNo: "INV-00001", refunded: 150 });
     expect(await qtyOf(t, product)).toBe(10);
     const after = await t.run(async (ctx) => await ctx.db.get("invoices", inv.invoiceId));
-    expect(after).toMatchObject({ status: "cancelled", outstanding: 0, amountPaid: 0 });
+    expect(after).toBeNull(); // deleted for good, never kept as a void record
     const reg = await as(owner).query(api.sales.salesRegisters, { startDate: DAY, endDate: DAY });
     expect(reg.invoices.find((i) => i.invoiceNo === "INV-00001")).toBeUndefined();
-    // A deleted invoice disappears from the search for everybody but Super Admin (who reads it in the audit log).
+    // A deleted invoice is not found by anybody, Super Admin included.
     const found = await as(owner).query(api.sales.searchInvoices, { invoiceNo: "1" });
     expect(found).toEqual([]);
   });

@@ -1,3 +1,4 @@
+import { chosenUnitPrice, sellingPointPriceChangeEnabledFor } from "./sellingPointPriceSwitch";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -204,7 +205,7 @@ export const counterSale = mutation({
     clientKey: v.string(),
     customerName: v.optional(v.string()),
     tableNumber: v.optional(v.string()),
-    lines: v.array(v.object({ productId: v.id("products"), qty: v.number() })),
+    lines: v.array(v.object({ productId: v.id("products"), qty: v.number(), unitPrice: v.optional(v.number()) })), // unitPrice: only when the business was given the "change price" permission
     splits: v.array(splitValidator),
   },
   handler: async (ctx, args) => {
@@ -222,18 +223,21 @@ export const counterSale = mutation({
       if (!waiterOrdersAllowedFor(user.role, settings)) throw new ConvexError("Selling Point imezimwa kwa biashara hii.");
       if (args.lines.length === 0) throw new ConvexError("Ongeza angalau bidhaa moja.");
 
-      const merged = new Map<string, number>(); // the same product tapped many times = one line
+      const priceAllowed = sellingPointPriceChangeEnabledFor(settings);
+      const merged = new Map<string, { pid: string; price?: number; qty: number }>(); // the same product at the same price tapped many times = one line
       for (const l of args.lines) {
         if (!Number.isFinite(l.qty) || l.qty <= 0) throw new ConvexError("Kiasi cha bidhaa lazima kiwe zaidi ya sifuri.");
-        merged.set(String(l.productId), (merged.get(String(l.productId)) ?? 0) + l.qty);
+        const k = `${String(l.productId)}|${l.unitPrice ?? ""}`;
+        merged.set(k, { pid: String(l.productId), price: l.unitPrice, qty: (merged.get(k)?.qty ?? 0) + l.qty });
       }
       const lines = [];
-      for (const [pid, qty] of merged) {
+      for (const { pid, price, qty } of merged.values()) {
         const product = await ctx.db.get("products", pid as Id<"products">);
         if (!product || product.isActive === false) throw new ConvexError("Bidhaa haipo au haifanyi kazi.");
         if (product.tenantId !== tenantId || (scope.branchId && product.branchId && product.branchId !== scope.branchId)) throw new ConvexError("Huna ruhusa ya kutumia bidhaa hiyo kwenye tawi hili.");
         if (!Number.isFinite(product.sellingPrice) || product.sellingPrice < 0) throw new ConvexError("Bei ya bidhaa si sahihi.");
-        lines.push({ productId: product._id, productName: product.name, qty, unitPrice: product.sellingPrice, lineTotal: r2(qty * product.sellingPrice) });
+        const unitPrice = chosenUnitPrice(product, price, priceAllowed); // a price different from the product's is refused unless this business has the permission
+        lines.push({ productId: product._id, productName: product.name, qty, unitPrice, lineTotal: r2(qty * unitPrice) });
       }
       const total = r2(lines.reduce((n, l) => n + l.lineTotal, 0));
       const { splits, total: paid } = await normaliseSplits(ctx, user, args.splits);
