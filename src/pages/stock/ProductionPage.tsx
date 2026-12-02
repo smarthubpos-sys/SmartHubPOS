@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api.js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import SearchSelect from "@/components/SearchSelect.tsx";
 import { toast } from "sonner";
 import { errorText, tr } from "@/lib/i18n.ts";
 
@@ -54,7 +55,11 @@ export default function ProductionPage() {
     const unitById = new Map((units ?? []).map((u) => [String(u._id), u]));
     return (products ?? []).map((p) => ({ id: String(p._id), name: p.name, qty: p.currentQty, menu: p.isMenuItem === true, unit: unitInfo(p.unitId ? unitById.get(String(p.unitId)) : undefined) }));
   }, [products, units]);
-  const infoOf = (id: string): UnitInfo => productOptions.find((p) => p.id === id)?.unit ?? { label: "" };
+  // searchable lists (80 matches shown at a time) instead of a plain <select> holding every product, once per ingredient line
+  const ingredientOptions = useMemo(() => productOptions.filter((p) => !p.menu).map((p) => ({ value: p.id, label: `${p.name} (stock ${p.qty})` })), [productOptions]);
+  const batchOptions = useMemo(() => productOptions.filter((p) => !p.menu).map((p) => ({ value: p.id, label: p.name })), [productOptions]);
+  const unitInfoById = useMemo(() => new Map(productOptions.map((p) => [p.id, p.unit])), [productOptions]);
+  const infoOf = (id: string): UnitInfo => unitInfoById.get(id) ?? { label: "" };
   const submitRecipe = async () => {
     if (!outputProductId || ingredients.some(x => !x.productId || !(Number(x.qty) > 0)) || !(Number(outputQty) > 0)) return toast.error(tr("Jaza bidhaa ya mwisho, yield na malighafi zote."));
     setBusy(true);
@@ -132,20 +137,19 @@ export default function ProductionPage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
     toast.message(tr("Recipe imepakiwa juu. Badilisha kisha bonyeza Hifadhi Recipe."));
   };
-  const selectClass = "h-10 w-full rounded-md border bg-background px-3 text-sm";
-  if (products === undefined || units === undefined || recipes === undefined || batches === undefined) return <div className="p-6">{tr("Inapakia Production…")}</div>;
+    if (products === undefined || units === undefined || recipes === undefined || batches === undefined) return <div className="p-6">{tr("Inapakia Production…")}</div>;
   return <main className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
     <header><h1 className="text-2xl font-bold">{tr("Back Office · Production")}</h1><p className="mt-1 text-sm text-muted-foreground">{tr("Tengeneza recipes na uzalishe batch kwa kutumia stock ya malighafi.")}</p></header>
     <section className="rounded-xl border p-4 space-y-4">
       <div><h2 className="text-lg font-semibold">{tr("1. Recipe / Viambato")}</h2><p className="text-sm text-muted-foreground">{tr("Chagua bidhaa ya mwisho, kisha weka malighafi na kiasi kinachotumika kwa yield moja.")}</p></div>
       <div className="grid gap-3 md:grid-cols-2">
-        <label className="space-y-1 text-sm">{tr("Bidhaa inayotengenezwa")}<select className={selectClass} value={outputProductId} onChange={e => { setOutputProductId(e.target.value); setOutputSmall(false); }}><option value="">{tr("-- Chagua bidhaa --")}</option>{productOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label className="space-y-1 text-sm">{tr("Bidhaa inayotengenezwa")}<SearchSelect value={outputProductId} onChange={v => { setOutputProductId(v); setOutputSmall(false); }} allowEmpty={tr("-- Chagua bidhaa --")} placeholder={tr("-- Chagua bidhaa --")} options={productOptions.map(p => ({ value: p.id, label: p.name }))} /></label>
         <label className="space-y-1 text-sm">{tr("Yield ya recipe (idadi inayotengenezwa)")}<QtyInput label={tr("Yield ya recipe (idadi inayotengenezwa)")} value={outputQty} onChange={setOutputQty} info={infoOf(outputProductId)} small={outputSmall} onSmall={setOutputSmall} /></label>
       </div>
       <label className="flex cursor-pointer items-start gap-2 text-sm"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={autoOnSale} onChange={e => setAutoOnSale(e.target.checked)} /><span><b>{tr("Tengeneza yenyewe mauzo yanapofanyika")}</b><br /><span className="text-muted-foreground">{tr("Mhudumu akiuza bidhaa hii, mfumo unapunguza viungo kwenye stock yenyewe (bila kutengeneza batch kwanza).")}</span></span></label>
       <label className="flex cursor-pointer items-start gap-2 text-sm"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-primary" checked={priceFromIngredients} onChange={e => setPriceFromIngredients(e.target.checked)} /><span><b>{tr("Bei ya kuuzia ichukuliwe kutoka kwa viungo (hiari)")}</b><br /><span className="text-muted-foreground">{tr("Kawaida: bei ya menu unaiweka mwenyewe kwenye bidhaa ya menu, na gharama inatoka kwenye bei za manunuzi za viungo vya stock. Washa hapa tu kama unataka bei ya menu ijijumlishe kutoka bei za kuuzia za viungo.")}</span></span></label>
       <div className="space-y-2">{ingredients.map((line, i) => <div key={i} className="grid grid-cols-[1fr_150px_auto] gap-2">
-        <select className={selectClass} value={line.productId} onChange={e => setIngredients(prev => prev.map((x,j) => j === i ? {...x, productId:e.target.value, small:false} : x))}><option value="">{tr("-- Malighafi --")}</option>{productOptions.filter(p => p.id !== outputProductId && !p.menu).map(p => <option key={p.id} value={p.id}>{p.menu ? p.name : `${p.name} (stock ${p.qty})`}</option>)}</select>
+        <SearchSelect value={line.productId} onChange={v => setIngredients(prev => prev.map((x,j) => j === i ? {...x, productId:v, small:false} : x))} allowEmpty={tr("-- Malighafi --")} placeholder={tr("-- Malighafi --")} options={ingredientOptions.filter(o => o.value !== outputProductId)} />
         <QtyInput label={tr("Kiasi cha malighafi")} value={line.qty} info={infoOf(line.productId)} small={line.small} onChange={v => setIngredients(prev => prev.map((x,j) => j === i ? {...x, qty:v} : x))} onSmall={v => setIngredients(prev => prev.map((x,j) => j === i ? {...x, small:v} : x))} />
         <Button variant="outline" disabled={ingredients.length === 1} onClick={() => setIngredients(prev => prev.filter((_,j) => j !== i))}>{tr("Ondoa")}</Button>
       </div>)}</div>
@@ -155,7 +159,7 @@ export default function ProductionPage() {
     <section className="rounded-xl border p-4 space-y-4">
       <div><h2 className="text-lg font-semibold">{tr("2. Tengeneza Batch")}</h2><p className="text-sm text-muted-foreground">{tr("Mfumo hukagua stock yote kwanza, kisha hupunguza malighafi na kuongeza bidhaa iliyokamilika.")}</p></div>
       <div className="grid gap-3 md:grid-cols-[1fr_210px_auto] items-end">
-        <label className="space-y-1 text-sm">{tr("Bidhaa")}<select className={selectClass} value={batchProductId} onChange={e => { setBatchProductId(e.target.value); setBatchSmall(false); }}><option value="">{tr("-- Chagua bidhaa --")}</option>{productOptions.filter(p => !p.menu).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label className="space-y-1 text-sm">{tr("Bidhaa")}<SearchSelect value={batchProductId} onChange={v => { setBatchProductId(v); setBatchSmall(false); }} allowEmpty={tr("-- Chagua bidhaa --")} placeholder={tr("-- Chagua bidhaa --")} options={batchOptions} /></label>
         <label className="space-y-1 text-sm">{tr("Kiasi cha kutengeneza")}<QtyInput label={tr("Kiasi cha kutengeneza")} value={batchQty} onChange={setBatchQty} info={infoOf(batchProductId)} small={batchSmall} onSmall={setBatchSmall} /></label>
         <Button disabled={busy} onClick={() => void submitBatch()}>{tr("Kamilisha Production")}</Button>
         <Button variant="outline" disabled={busy} onClick={() => void submitClearMinus()}>{tr("Futa minus (tengeneza zilizouzwa)")}</Button>

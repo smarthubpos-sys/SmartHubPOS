@@ -15,7 +15,10 @@ export async function assertSupplierInvoiceFree(ctx: QueryCtx, supplierId: Id<"s
   const clash = rows.find(p => p._id !== exceptId && p.status === "posted" && p.supplierInvoiceNo !== p.invoiceNo && (p.supplierInvoiceNo ?? "").trim().toLowerCase() === key);
   if (clash) throw new ConvexError(`Namba ya invoice ya supplier "${no!.trim()}" tayari imetumika (Purchase ${clash.invoiceNo ?? clash.internalRef}). Usiingize invoice moja mara mbili.`);
 }
-export const listPurchases = query({args:{},handler:async(ctx)=>{const u=await requirePermission(ctx, "purchasing.view", "purchasing");return (await scopedRows(ctx, u, "purchases")).sort((a,b)=>b.purchaseDate.localeCompare(a.purchaseDate));}});
+export const listPurchases = query({args:{},handler:async(ctx)=>{const u=await requirePermission(ctx, "purchasing.view", "purchasing");
+ // The screen draws only the newest purchases: read the newest 300 through the date index instead of every purchase the business ever made.
+ if(u.tenantId){const tenantId=u.tenantId;return filterScoped(u, await ctx.db.query("purchases").withIndex("by_tenant_date",(q)=>q.eq("tenantId",tenantId)).order("desc").take(300));}
+ return (await scopedRows(ctx, u, "purchases")).sort((a,b)=>b.purchaseDate.localeCompare(a.purchaseDate));}});
 export const receivePurchase = mutation({args:{supplierId:v.optional(v.id("suppliers")),purchaseOrderId:v.optional(v.id("purchaseOrders")),purchaseDate:v.string(),supplierInvoiceNo:v.optional(v.string()),paymentAmount:v.optional(v.number()),paymentMethod:v.optional(v.string()),splits:v.optional(v.array(splitValidator)),notes:v.optional(v.string()),lines:v.array(v.object({productId:v.id("products"),qty:v.number(),unitCost:v.number(),lotNumber:v.optional(v.string()),expiryDate:v.optional(v.string()),serialNumbers:v.optional(v.array(v.string()))}))},handler:async(ctx,a)=>{
  const u=await requireManagerOrPermission(ctx, "purchasing.manage", "purchasing"),scope=await resolveWriteScope(ctx, u); if(!a.lines.length)throw new ConvexError("Ongeza angalau bidhaa moja."); assertDate(a.purchaseDate,"Tarehe ya purchase"); assertFinite(a.paymentAmount,"Malipo"); let supplierId = a.supplierId;
  // Received against a Purchase Order: the order must be approved (or part-received) and its supplier is the supplier of this purchase.

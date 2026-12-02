@@ -7,7 +7,10 @@ import { canAccessRecord, filterScoped, logAudit, normalizeRole, requireActiveUs
 import { allocateSellingPointInvoiceNo, deductStockOnce } from "./waiterOrders";
 import { assertDate, assertFinite, getSystemAccount, postSystemJournal, roundMoney } from "./ledger";
 const validQty = (n: number) => Number.isFinite(n) && n >= 0;
-export const listMovements = query({ args: { productId: v.optional(v.id("products")) }, handler: async (ctx, args) => { const user = await requirePermission(ctx, "stock.view", "stock"); const all = args.productId ? await ctx.db.query("stockMovements").withIndex("by_product", q => q.eq("productId", args.productId!)).collect() : await scopedRows(ctx, user, "stockMovements"); return filterScoped(user, all).sort((a,b)=>b.movementDate.localeCompare(a.movementDate)); } });
+export const listMovements = query({ args: { productId: v.optional(v.id("products")) }, handler: async (ctx, args) => { const user = await requirePermission(ctx, "stock.view", "stock");
+  // Without a product only the newest movements are ever drawn: read 500 through the date index, never every movement the business ever made.
+  if (!args.productId && user.tenantId) { const tenantId = user.tenantId; return filterScoped(user, await ctx.db.query("stockMovements").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId)).order("desc").take(500)); }
+  const all = args.productId ? await ctx.db.query("stockMovements").withIndex("by_product", q => q.eq("productId", args.productId!)).collect() : await scopedRows(ctx, user, "stockMovements"); return filterScoped(user, all).sort((a,b)=>b.movementDate.localeCompare(a.movementDate)); } });
 type AdjustCtx = MutationCtx;
 type AdjustUser = Doc<"users">;
 type AdjustScope = Awaited<ReturnType<typeof resolveWriteScope>>;

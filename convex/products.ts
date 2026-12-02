@@ -84,6 +84,7 @@ export const listPicker = query({
       return {
         _id: p._id, itemCode: p.itemCode, name: p.name, barcode: p.barcode, unitId: p.unitId, groupId: p.groupId, sellingPrice: p.sellingPrice,
         currentQty: menu ? 0 : p.currentQty, weightedAvgCost: p.weightedAvgCost, lastPurchaseCost: p.lastPurchaseCost, isMenuItem: menu, onMenu: onSalesMenu(p, hiddenByDefault),
+        trackExpiry: p.trackExpiry, trackBatchNumbers: p.trackBatchNumbers, trackSerialNumbers: p.trackSerialNumbers, // Purchase Entry asks for batch / expiry / serials of these
       };
     });
   },

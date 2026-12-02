@@ -9,6 +9,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import SearchSelect, { type SearchOption } from "@/components/SearchSelect.tsx";
 import { Stat } from "@/pages/shared/report.tsx";
 import { daysAgo, fmt, num, round2, today } from "@/pages/shared/report-utils.ts";
 import { tr, errorText } from "@/lib/i18n.ts";
@@ -18,7 +19,6 @@ import { whatsappOrderText, whatsappPhone, whatsappUrl } from "@/lib/whatsapp.ts
 
 type Line = { productId: string; qty: string; price: string; discount: string };
 const emptyLine = (): Line => ({ productId: "", qty: "1", price: "0", discount: "0" });
-const selectClass = "h-10 rounded-md border bg-background px-3";
 
 export default function InvoiceEntry() {
   const navigate = useNavigate();
@@ -54,6 +54,10 @@ export default function InvoiceEntry() {
 
   const unitName = useMemo(() => new Map((units ?? []).map((u) => [String(u._id), u.name])), [units]);
   const productById = useMemo(() => new Map((products ?? []).map((p) => [String(p._id), p])), [products]);
+  // ONE searchable list shared by every invoice line (it shows 80 matches at a time). A plain <select> per line held every product as an <option>: 10 lines x thousands of products froze the page.
+  const optionOf = (x: NonNullable<typeof products>[number]): SearchOption => ({ value: String(x._id), label: x.isMenuItem ? x.name : `${x.name} (${fmt(x.currentQty, 2)})`, hint: `${x.itemCode} ${x.barcode ?? ""}` });
+  const clientOptions = useMemo(() => (clients ?? []).filter((c) => c.isActive).map((c) => ({ value: String(c._id), label: `${c.name} (${c.code})`, hint: c.phone ?? "" })), [clients]);
+  const productOptions = useMemo(() => (products ?? []).filter((x) => x.onMenu !== false).map(optionOf), [products]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!clients || !products) return <div className="p-6 text-sm text-muted-foreground">{tr("Inapakia…")}</div>;
 
@@ -167,10 +171,7 @@ export default function InvoiceEntry() {
         <p className="mb-4 text-sm text-muted-foreground">{tr("Chagua bidhaa, kisha Send to cashier au Print. Mteja si lazima.")}</p>
         <div className="grid gap-4 md:grid-cols-3">
           <label className="grid gap-1 text-sm">{tr("Mteja / Customer (hiari)")}
-            <select className={selectClass} value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              <option value="">{tr("Mteja / Customer")}</option>
-              {clients.filter((c) => c.isActive).map((c) => <option key={c._id} value={c._id}>{c.name} ({c.code})</option>)}
-            </select>
+            <SearchSelect value={clientId} onChange={setClientId} allowEmpty={tr("Mteja / Customer")} placeholder={tr("Mteja / Customer")} options={clientOptions} />
           </label>
           <label className="grid gap-1 text-sm md:col-span-2">{tr("Scan barcode / andika item code kisha Enter")}
             <Input value={scan} placeholder={tr("Barcode au Item Code")} onChange={(e) => setScan(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addByCode(); } }} />
@@ -188,10 +189,7 @@ export default function InvoiceEntry() {
                 return (
                   <tr key={i} className="border-b">
                     <td className="p-2">
-                      <select className="h-10 min-w-52 rounded-md border bg-background px-2" value={l.productId} onChange={(e) => choose(i, e.target.value)}>
-                        <option value="">{tr("-- Chagua bidhaa --")}</option>
-                        {products.filter((x) => x.onMenu !== false || x._id === l.productId).map((x) => <option key={x._id} value={x._id}>{x.isMenuItem ? x.name : `${x.name} (${fmt(x.currentQty, 2)})`}</option>)}
-                      </select>
+                      <div className="min-w-52"><SearchSelect value={l.productId} onChange={(v) => choose(i, v)} allowEmpty={tr("-- Chagua bidhaa --")} placeholder={tr("-- Chagua bidhaa --")} options={p && p.onMenu === false ? [...productOptions, optionOf(p)] : productOptions} /></div>
                     </td>
                     <td className="p-2">{p?.unitId ? unitName.get(String(p.unitId)) ?? tr("Unit") : tr("Unit")}</td>
                     <td className={`p-2 tabular-nums ${over ? "font-semibold text-destructive" : ""}`}>{p && !p.isMenuItem ? fmt(p.currentQty, 4) : "—"}</td>

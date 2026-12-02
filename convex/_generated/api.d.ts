@@ -52,6 +52,7 @@ import type * as reportCore from "../reportCore.js";
 import type * as reportEmails from "../reportEmails.js";
 import type * as sales from "../sales.js";
 import type * as schedules from "../schedules.js";
+import type * as sellingPointPriceSwitch from "../sellingPointPriceSwitch.js";
 import type * as settings from "../settings.js";
 import type * as stats from "../stats.js";
 import type * as stockDaily from "../stockDaily.js";
@@ -124,6 +125,7 @@ declare const fullApi: ApiFromModules<{
   reportEmails: typeof reportEmails;
   sales: typeof sales;
   schedules: typeof schedules;
+  sellingPointPriceSwitch: typeof sellingPointPriceSwitch;
   settings: typeof settings;
   stats: typeof stats;
   stockDaily: typeof stockDaily;

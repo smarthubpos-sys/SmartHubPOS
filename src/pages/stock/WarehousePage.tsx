@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import { Button } from "@/components/ui/button.tsx";
+import SearchSelect from "@/components/SearchSelect.tsx";
 import { PageHeader, Panel } from "@/components/page-kit.tsx";
 import { errorText, tr } from "@/lib/i18n.ts";
 
@@ -10,6 +11,7 @@ export default function WarehousePage() {
   const warehouses = useQuery(api.warehouses.list, {});
   const balances = useQuery(api.warehouses.stockBalances, {});
   const products = useQuery(api.products.listPicker, {});
+  const productOptions = useMemo(() => (products ?? []).map((p) => ({ value: String(p._id), label: `${p.itemCode} — ${p.name}`, hint: p.barcode ?? "" })), [products]); // one searchable list (80 matches at a time) for the three product pickers
   const transfers = useQuery(api.warehouses.transfers, {});
   const createWarehouse = useMutation(api.warehouses.create);
   const receive = useMutation(api.warehouses.receive);
@@ -43,9 +45,9 @@ export default function WarehousePage() {
       </form>
     </Panel>
     <Panel title={tr("Pokea bidhaa kwenye ghala")}>
-      <form className="grid gap-3 md:grid-cols-5" onSubmit={e => { e.preventDefault(); void run(async () => { await receive({ idempotencyKey: idem("receive"), warehouseId: warehouseId as never, productId: productId as never, quantity: Number(qty), unitCost: Number(cost) }); resetIdem("receive"); }, "Stock imepokelewa."); }}>
+      <form className="grid gap-3 md:grid-cols-5" onSubmit={e => { e.preventDefault(); if (!productId) { toast.error(tr("Chagua bidhaa")); return; } void run(async () => { await receive({ idempotencyKey: idem("receive"), warehouseId: warehouseId as never, productId: productId as never, quantity: Number(qty), unitCost: Number(cost) }); resetIdem("receive"); }, "Stock imepokelewa."); }}>
         <select className="rounded-md border bg-background px-3 py-2" value={warehouseId} onChange={e=>setWarehouseId(e.target.value)} required><option value="">{tr("Chagua ghala")}</option>{(warehouses??[]).map(w=><option key={w._id} value={w._id}>{w.code} — {w.name}</option>)}</select>
-        <select className="rounded-md border bg-background px-3 py-2" value={productId} onChange={e=>setProductId(e.target.value)} required><option value="">{tr("Chagua bidhaa")}</option>{(products??[]).map(p=><option key={p._id} value={p._id}>{p.itemCode} — {p.name}</option>)}</select>
+        <SearchSelect value={productId} onChange={setProductId} placeholder={tr("Chagua bidhaa")} options={productOptions} />
         <input className="rounded-md border bg-background px-3 py-2" type="number" min="0.0001" step="any" value={qty} onChange={e=>setQty(e.target.value)} required />
         <input className="rounded-md border bg-background px-3 py-2" type="number" min="0" step="any" placeholder={tr("Gharama kwa unit") } value={cost} onChange={e=>setCost(e.target.value)} required />
         <Button type="submit" disabled={busy}>{tr("Pokea")}</Button>
@@ -56,10 +58,10 @@ export default function WarehousePage() {
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{[tr("Ghala"),tr("Code"),tr("Bidhaa"),tr("Kiasi"),tr("Gharama/unit"),tr("Thamani ya stock")].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{(balances??[]).map(x=><tr className="border-t" key={x._id}><td className="p-2">{x.warehouseName}</td><td className="p-2">{x.itemCode}</td><td className="p-2">{x.productName}</td><td className="p-2">{x.quantity.toLocaleString()}</td><td className="p-2">{x.averageCost.toLocaleString()}</td><td className="p-2">{x.stockValue.toLocaleString()}</td></tr>)}</tbody></table></div>
     </Panel>
     <Panel title={tr("Unda uhamisho wa stock") }>
-      <form className="grid gap-3 md:grid-cols-5" onSubmit={e=>{e.preventDefault(); void run(async()=>{await createTransfer({idempotencyKey:idem("transfer"),fromWarehouseId:from as never,toWarehouseId:to as never,lines:[{productId:transferProduct as never,quantity:Number(transferQty)}]}); resetIdem("transfer");},"Uhamisho umeundwa na unasubiri kutumwa.");}}>
+      <form className="grid gap-3 md:grid-cols-5" onSubmit={e=>{e.preventDefault(); if (!transferProduct) { toast.error(tr("Chagua bidhaa")); return; } void run(async()=>{await createTransfer({idempotencyKey:idem("transfer"),fromWarehouseId:from as never,toWarehouseId:to as never,lines:[{productId:transferProduct as never,quantity:Number(transferQty)}]}); resetIdem("transfer");},"Uhamisho umeundwa na unasubiri kutumwa.");}}>
         <select className="rounded-md border bg-background px-3 py-2" value={from} onChange={e=>setFrom(e.target.value)} required><option value="">{tr("Kutoka ghala")}</option>{(warehouses??[]).map(w=><option key={w._id} value={w._id}>{w.name}</option>)}</select>
         <select className="rounded-md border bg-background px-3 py-2" value={to} onChange={e=>setTo(e.target.value)} required><option value="">{tr("Kwenda ghala")}</option>{(warehouses??[]).map(w=><option key={w._id} value={w._id}>{w.name}</option>)}</select>
-        <select className="rounded-md border bg-background px-3 py-2" value={transferProduct} onChange={e=>setTransferProduct(e.target.value)} required><option value="">{tr("Chagua bidhaa")}</option>{(products??[]).map(p=><option key={p._id} value={p._id}>{p.itemCode} — {p.name}</option>)}</select>
+        <SearchSelect value={transferProduct} onChange={setTransferProduct} placeholder={tr("Chagua bidhaa")} options={productOptions} />
         <input className="rounded-md border bg-background px-3 py-2" type="number" min="0.0001" step="any" value={transferQty} onChange={e=>setTransferQty(e.target.value)} required />
         <Button type="submit" disabled={busy}>{tr("Unda uhamisho")}</Button>
       </form>
@@ -69,9 +71,9 @@ export default function WarehousePage() {
       <p className="mt-2 text-xs text-muted-foreground">{tr("Uthibitisho wa kupokea utafanyika kupitia receiveTransfer API; tofauti lazima ziwe na sababu. Stock ya chanzo hupunguzwa wakati wa kutuma.")}</p>
     </Panel>
     <Panel title={tr("Rekodi upotevu / uharibifu (wastage)")}>
-      <form className="grid gap-3 md:grid-cols-5" onSubmit={e=>{e.preventDefault(); void run(async()=>{await recordWastage({idempotencyKey:idem("wastage"),warehouseId:wWarehouse as never,productId:wProduct as never,quantity:Number(wQty),reason:wReason}); resetIdem("wastage"); setWReason("");},"Wastage imerekodiwa.");}}>
+      <form className="grid gap-3 md:grid-cols-5" onSubmit={e=>{e.preventDefault(); if (!wProduct) { toast.error(tr("Chagua bidhaa")); return; } void run(async()=>{await recordWastage({idempotencyKey:idem("wastage"),warehouseId:wWarehouse as never,productId:wProduct as never,quantity:Number(wQty),reason:wReason}); resetIdem("wastage"); setWReason("");},"Wastage imerekodiwa.");}}>
         <select className="rounded-md border bg-background px-3 py-2" value={wWarehouse} onChange={e=>setWWarehouse(e.target.value)} required><option value="">{tr("Chagua ghala")}</option>{(warehouses??[]).map(w=><option key={w._id} value={w._id}>{w.name}</option>)}</select>
-        <select className="rounded-md border bg-background px-3 py-2" value={wProduct} onChange={e=>setWProduct(e.target.value)} required><option value="">{tr("Chagua bidhaa")}</option>{(products??[]).map(p=><option key={p._id} value={p._id}>{p.itemCode} — {p.name}</option>)}</select>
+        <SearchSelect value={wProduct} onChange={setWProduct} placeholder={tr("Chagua bidhaa")} options={productOptions} />
         <input className="rounded-md border bg-background px-3 py-2" type="number" min="0.0001" step="any" value={wQty} onChange={e=>setWQty(e.target.value)} required />
         <input className="rounded-md border bg-background px-3 py-2" placeholder={tr("Sababu (lazima)")} value={wReason} onChange={e=>setWReason(e.target.value)} required />
         <Button type="submit" disabled={busy}>{tr("Rekodi")}</Button>
