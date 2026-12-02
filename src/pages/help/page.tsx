@@ -2,7 +2,7 @@ import { useSubmit } from "@/components/use-submit.ts";
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { useNavigate } from "react-router-dom";
-import { ChevronDown, LifeBuoy, Search, Send } from "lucide-react";
+import { AtSign, ChevronDown, Globe, LifeBuoy, MessageCircle, Phone, Search, Send } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -25,6 +25,12 @@ const faqs = () => [
   { q: tr("Nakala rudufu (backup) ninapataje?"), a: tr("Super Admin: Maintenance > Backup and Restore > Download backup now. Hifadhi faili mahali salama mara kwa mara."), to: "/maintenance" },
 ];
 
+const CONTACT = {
+  phones: [{ show: "+255 776 278 704", tel: "+255776278704", wa: "255776278704" }, { show: "+255 85200680", tel: "+25585200680", wa: "25585200680" }],
+  facebook: { handle: "@smarthub ERP", url: "https://www.facebook.com/search/top?q=smarthub%20ERP" },
+  instagram: { handle: "@smarthubpos1", url: "https://www.instagram.com/smarthubpos1" },
+};
+
 const catLabel = (c: string) => ({ question: tr("Swali"), problem: tr("Tatizo"), request: tr("Ombi la huduma"), other: tr("Nyingine") } as Record<string, string>)[c] ?? c;
 
 export default function HelpPage() {
@@ -45,6 +51,25 @@ export default function HelpPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <PageHeader icon={LifeBuoy} title={tr("Help & Support")} subtitle={tr("Majibu ya haraka, maelekezo na msaada kutoka kwa timu.")} />
+      <Panel title={tr("Wasiliana nasi")}>
+        <p className="mb-3 text-sm text-muted-foreground">{tr("Piga simu, tuma WhatsApp au tutafute kwenye mitandao ya kijamii.")}</p>
+        <div className="grid gap-2.5 md:grid-cols-2">
+          {CONTACT.phones.map((ph) => (
+            <div key={ph.tel} className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 p-3">
+              <Phone className="h-4 w-4 text-muted-foreground" />
+              <span className="flex-1 text-sm font-medium">{ph.show}</span>
+              <a href={`tel:${ph.tel}`}><Button size="sm" variant="outline"><Phone className="mr-1 h-3.5 w-3.5" />{tr("Piga simu")}</Button></a>
+              <a href={`https://wa.me/${ph.wa}`} target="_blank" rel="noopener noreferrer"><Button size="sm"><MessageCircle className="mr-1 h-3.5 w-3.5" />WhatsApp</Button></a>
+            </div>
+          ))}
+          <a href={CONTACT.facebook.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 rounded-xl border border-border/60 p-3 hover:bg-muted/50">
+            <Globe className="h-4 w-4 text-muted-foreground" /><span className="flex-1 text-sm font-medium">Facebook</span><span className="text-sm text-muted-foreground">{CONTACT.facebook.handle}</span>
+          </a>
+          <a href={CONTACT.instagram.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 rounded-xl border border-border/60 p-3 hover:bg-muted/50">
+            <AtSign className="h-4 w-4 text-muted-foreground" /><span className="flex-1 text-sm font-medium">Instagram</span><span className="text-sm text-muted-foreground">{CONTACT.instagram.handle}</span>
+          </a>
+        </div>
+      </Panel>
       <Panel title={tr("Maswali yanayoulizwa mara nyingi")}>
         <div className="relative mb-3"><Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><Input className="pl-9" placeholder={tr("Tafuta msaada…")} value={search} onChange={(e) => setSearch(e.target.value)} /></div>
         {list.length === 0 ? <Empty>{tr("Hakuna jibu lililopatikana. Tuma ombi la msaada hapa chini.")}</Empty> : (
