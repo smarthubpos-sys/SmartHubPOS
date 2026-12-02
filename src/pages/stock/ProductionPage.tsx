@@ -27,7 +27,7 @@ function QtyInput({ value, onChange, info, small, onSmall, label }: { value: str
   </div>;
 }
 export default function ProductionPage() {
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const units = useQuery(api.products.listUnits, {});
   const recipes = useQuery(api.production.listRecipes, {});
   const batches = useQuery(api.production.recentBatches, {});

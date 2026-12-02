@@ -56,14 +56,35 @@ export const listActive = query({
     const active = (await visibleProducts(ctx, user)).filter((p) => p.isActive);
     // "autoProduced": made from its recipe at the moment of sale, so low / zero stock does not stop selling it.
     const auto = new Set<string>();
-    if (user.tenantId) for (const r of await ctx.db.query("productionRecipes").withIndex("by_tenant", (q) => q.eq("tenantId", user.tenantId)).collect()) if (r.active && r.autoOnSale === true) auto.add(String(r.outputProductId));
     // A menu item (not a stock item) works from its recipe whether or not "auto on sale" is ticked; "routed" = it has a recipe to pick from.
     const routed = new Set<string>();
-    if (user.tenantId) for (const r of await ctx.db.query("productionRecipes").withIndex("by_tenant", (q) => q.eq("tenantId", user.tenantId)).collect()) if (r.active) routed.add(String(r.outputProductId));
+    // The recipes are read ONCE (they used to be read twice, once per set).
+    if (user.tenantId) for (const r of await ctx.db.query("productionRecipes").withIndex("by_tenant", (q) => q.eq("tenantId", user.tenantId)).collect()) { if (!r.active) continue; routed.add(String(r.outputProductId)); if (r.autoOnSale === true) auto.add(String(r.outputProductId)); }
     const hiddenByDefault = await ingredientOnlyIds(ctx, user.tenantId);
     return active.map((p) => {
       const menu = isMenuItem(p);
       return { ...p, currentQty: menu ? 0 : p.currentQty, openingQty: menu ? 0 : p.openingQty, isMenuItem: menu, routed: routed.has(String(p._id)), autoProduced: menu ? routed.has(String(p._id)) : auto.has(String(p._id)), onMenu: onSalesMenu(p, hiddenByDefault) };
+    });
+  },
+});
+
+/**
+ * SLIM product list for pickers (purchase orders, warehouses, production, invoice editing, purchase edit forms): only what a drop-down or a
+ * row needs. `listActive` ships whole documents (tracking flags, description, levels ...) for every product and reads the recipes twice;
+ * with thousands of products that is several MB pushed again on every stock change.
+ */
+export const listPicker = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireActiveUser(ctx);
+    const active = (await visibleProducts(ctx, user)).filter((p) => p.isActive);
+    const hiddenByDefault = await ingredientOnlyIds(ctx, user.tenantId);
+    return active.map((p) => {
+      const menu = isMenuItem(p); // a menu item shows no quantity anywhere
+      return {
+        _id: p._id, itemCode: p.itemCode, name: p.name, barcode: p.barcode, unitId: p.unitId, groupId: p.groupId, sellingPrice: p.sellingPrice,
+        currentQty: menu ? 0 : p.currentQty, weightedAvgCost: p.weightedAvgCost, lastPurchaseCost: p.lastPurchaseCost, isMenuItem: menu, onMenu: onSalesMenu(p, hiddenByDefault),
+      };
     });
   },
 });

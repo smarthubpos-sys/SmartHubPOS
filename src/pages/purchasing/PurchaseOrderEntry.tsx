@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
@@ -13,13 +13,14 @@ import { productMatches } from "@/lib/product-search.ts";
 
 type Line = { productId: string; qty: string; unitCost: string; total: string };
 const num = (s: string) => { const n = Number(s); return Number.isFinite(n) ? n : 0; };
+const PAGE = 100; // rows drawn at a time: thousands of rows with two inputs each freeze the page (the rest is reached by search / "Onyesha zaidi")
 
 /**
  * Purchase Order opens exactly like Purchase Entry: supplier, date, then EVERY product in one table. Fill the quantity you order
  * (rows left empty or zero are not saved). After saving, the order is shown as a sheet you can Print / save as PDF or save to Excel.
  */
 export default function PurchaseOrderEntry({ onSaved }: { onSaved?: () => void }) {
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const suppliers = useQuery(api.suppliers.list, {});
   const units = useQuery(api.products.listUnits, {});
   const createOrder = useMutation(api.purchasing.createPurchaseOrder);
@@ -40,7 +41,13 @@ export default function PurchaseOrderEntry({ onSaved }: { onSaved?: () => void }
   }), [products, edits]);
 
   const productById = useMemo(() => new Map((products ?? []).map((p) => [String(p._id), p])), [products]);
-  const shownCount = lines.filter((l) => productMatches(productById.get(l.productId), search) && (!filledOnly || num(l.qty) > 0)).length;
+  const unitById = useMemo(() => new Map((units ?? []).map((u) => [String(u._id), u.name])), [units]);
+  const deferredSearch = useDeferredValue(search); // typing stays instant; the long list catches up a moment later
+  const filterKey = `${deferredSearch}|${filledOnly}`;
+  const [pageState, setPageState] = useState({ key: filterKey, limit: PAGE });
+  const limit = pageState.key === filterKey ? pageState.limit : PAGE; // a new search starts from the first page again
+  const matched = useMemo(() => { const out: number[] = []; lines.forEach((l, i) => { if (productMatches(productById.get(l.productId), deferredSearch) && (!filledOnly || num(l.qty) > 0)) out.push(i); }); return out; }, [lines, productById, deferredSearch, filledOnly]);
+  const shownCount = matched.length;
   const active = lines.filter((l) => num(l.qty) > 0);
   const grand = active.reduce((s, l) => s + num(l.qty) * num(l.unitCost), 0);
   const patch = (i: number, p: Partial<Pick<Line, "qty" | "unitCost">>) => setEdits((old) => ({ ...old, [lines[i].productId]: { ...old[lines[i].productId], ...p } }));
@@ -88,13 +95,13 @@ export default function PurchaseOrderEntry({ onSaved }: { onSaved?: () => void }
           <table className="w-full min-w-[640px] text-sm">
             <thead><tr className="border-b text-left"><th className="p-2">{tr("Bidhaa")}</th><th className="p-2">{tr("Unit")}</th><th className="p-2">{tr("Stock ya sasa")}</th><th className="p-2">{tr("Quantity ya kuagiza")}</th><th className="p-2">{tr("Cost")}</th><th className="p-2 text-right">{tr("Total")}</th></tr></thead>
             <tbody>
-              {lines.map((line, i) => {
-                const p = (products ?? []).find((x) => String(x._id) === line.productId);
-                if (!productMatches(p, search) || (filledOnly && !(num(line.qty) > 0))) return null; // hidden rows keep what was typed
+              {matched.slice(0, limit).map((i) => {
+                const line = lines[i];
+                const p = productById.get(line.productId); // rows not drawn keep what was typed (edits are kept per product)
                 return (
                   <tr key={line.productId} className="border-b">
                     <td className="p-2 font-medium">{p?.name ?? "—"}</td>
-                    <td className="p-2">{units?.find((u) => u._id === p?.unitId)?.name ?? tr("Unit")}</td>
+                    <td className="p-2">{(p?.unitId ? unitById.get(String(p.unitId)) : undefined) ?? tr("Unit")}</td>
                     <td className="p-2">{p?.currentQty ?? 0}</td>
                     <td className="p-2"><Input aria-label={tr("Quantity {0}", [p?.name ?? i + 1])} className="w-28" type="number" min="0" step="any" placeholder="0" value={line.qty} onChange={(e) => patch(i, { qty: e.target.value })} /></td>
                     <td className="p-2"><Input aria-label={tr("Cost ya {0}", [p?.name ?? i + 1])} className="w-28" type="number" min="0" step="any" value={line.unitCost} onChange={(e) => patch(i, { unitCost: e.target.value })} /></td>
@@ -105,6 +112,12 @@ export default function PurchaseOrderEntry({ onSaved }: { onSaved?: () => void }
             </tbody>
           </table>
         </div>
+        {matched.length > limit && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-muted-foreground">{tr("Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", [limit, matched.length])}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => setPageState({ key: filterKey, limit: limit + PAGE })}>{tr("Onyesha zaidi")}</Button>
+          </div>
+        )}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm text-muted-foreground">{tr("Bidhaa zitakazoagizwa")}: {active.length}</div>
           <div className="text-right"><div className="text-sm text-muted-foreground">{tr("Jumla ya order")}</div><div className="text-xl font-bold">{grand.toLocaleString("en-US")}</div></div>

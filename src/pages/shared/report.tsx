@@ -86,7 +86,7 @@ async function downloadExcel(name: string, rows: Row[], sumCols: string[]) {
 }
 
 /** Report table with automatic number formatting, optional totals row, CSV export and print. */
-export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note: rawNote, subtitle: rawSubtitle, onPrintRow }: { title: string; rows: Row[]; sumCols?: string[]; note?: string; subtitle?: string; onPrintRow?: (row: Row, copies: number, paper: Paper) => void }) {
+export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note: rawNote, subtitle: rawSubtitle, onPrintRow, pageSize }: { title: string; rows: Row[]; sumCols?: string[]; note?: string; subtitle?: string; onPrintRow?: (row: Row, copies: number, paper: Paper) => void; pageSize?: number }) {
   // Everything shown, printed, exported or e-mailed is in the system language: titles, notes and text cells (statuses, payment methods, descriptions saved by the server).
   const title = tr(rawTitle), note = rawNote ? tr(rawNote) : rawNote, subtitle = rawSubtitle ? tr(rawSubtitle) : rawSubtitle;
   const rows: Row[] = rawRows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === "string" ? trMessage(v) : v])) as Row);
@@ -100,6 +100,7 @@ export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note
   const businessPaper = readPaper((reportSettings?.app?.hardware as { paperWidth?: string } | undefined)?.paperWidth);
   const [paperPick, setPaper] = useState<Paper | null>(null); // a choice made on this screen only; otherwise the business setting
   const paper: Paper = paperPick ?? businessPaper;
+  const [limit, setLimit] = useState(pageSize ?? Infinity); // pageSize: draw this many rows at a time (thousands of rows freeze the page); totals, exports and printing still use every row
   const [viewOpen, setViewOpen] = useState(true); // the report is shown as soon as it is loaded; "Hide Report" only folds it away
   const emailReport = async () => {
     setSending(true);
@@ -136,7 +137,7 @@ export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note
             <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => downloadCsv(title, rows)}>{tr("Export CSV")}</Button>
             <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => void downloadExcel(title, rows, sumCols)}>{tr("Export Excel")}</Button>
             <Button size="sm" variant="outline" disabled={!rows.length || sending} onClick={() => void emailReport()}>{sending ? tr("Inatuma…") : tr("Tuma kwa Email")}</Button>
-            <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => printElement(sectionRef.current, "A4", { landscape: cols.length > 6 })}>{tr("Print / PDF")}</Button>
+            <Button size="sm" variant="outline" disabled={!rows.length} onClick={() => { const go = () => printElement(sectionRef.current, "A4", { landscape: cols.length > 6 }); if (limit >= rows.length) go(); else { setLimit(Infinity); window.setTimeout(() => { go(); setLimit(pageSize ?? Infinity); }, 250); } }}>{tr("Print / PDF")}</Button>
           </>}
         </div>
       </div>
@@ -146,7 +147,7 @@ export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note
         <table className="w-full min-w-full table-auto text-left text-sm">
           <thead><tr>{onPrintRow && <th className="w-10 bg-muted/50 p-3 print:hidden" aria-label={tr("Chagua")} />}{cols.map((c) => <th key={c} className={`bg-muted/50 p-3 align-bottom font-semibold ${rows.some((r) => typeof r[c] === "number") ? "text-right" : "text-left"} break-words`}>{tr(c)}</th>)}</tr></thead>
           <tbody>
-            {rows.map((r, i) => (
+            {rows.slice(0, limit).map((r, i) => (
               <tr key={i} onClick={onPrintRow ? () => setPicked(i) : undefined} className={`border-t ${onPrintRow ? "cursor-pointer" : ""} ${picked === i ? "bg-primary/10" : ""}`}>{onPrintRow && <td className="p-3 align-top print:hidden"><input type="radio" name="report-row" checked={picked === i} onChange={() => setPicked(i)} aria-label={tr("Chagua")} /></td>}{cols.map((c) => <td key={c} className={`max-w-xs p-3 align-top break-words ${typeof r[c] === "number" ? "text-right tabular-nums whitespace-nowrap" : "text-left"}`}>{show(r[c])}</td>)}</tr>
             ))}
             {totals && <tr className="border-t-2 bg-muted/40 font-semibold">{onPrintRow && <td className="print:hidden" />}{cols.map((c) => <td key={c} className={`p-3 align-top ${isSum(c) ? "text-right tabular-nums whitespace-nowrap" : "text-left"}`}>{show(totals[c])}</td>)}</tr>}
@@ -154,6 +155,12 @@ export function ReportTable({ title: rawTitle, rows: rawRows, sumCols = [], note
         </table>
         {!rows.length && <p className="p-5 text-sm text-muted-foreground">{tr("Hakuna taarifa kwa kipindi/chaguo hili.")}</p>}
       </div>
+      {rows.length > limit && (
+        <div className="flex flex-wrap items-center gap-2 border-t p-3 text-sm print:hidden">
+          <span className="text-muted-foreground">{tr("Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", [limit, rows.length])}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => setLimit((n) => n + (pageSize ?? 200))}>{tr("Onyesha zaidi")}</Button>
+        </div>
+      )}
       </>}
     </section>
   );

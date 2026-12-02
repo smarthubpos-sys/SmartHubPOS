@@ -2,7 +2,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireActiveUser, requireManager, canAccessRecord, filterScoped, resolveWriteScope, scopedRows, logAudit, requirePermission } from "./access";
+import { requireActiveUser, requireManager, requireManagerOrPermission, canAccessRecord, filterScoped, resolveWriteScope, scopedRows, logAudit, requirePermission } from "./access";
 import type { UserLike } from "./access";
 import { isMoneyAccount, methodAccount } from "./ledger";
 
@@ -29,7 +29,7 @@ export const upsert = mutation({
     isActive: v.boolean(),
   },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx);
+    const user = await requireManagerOrPermission(ctx, "accounts.manage");
     const scope = await resolveWriteScope(ctx, user);
     const name = a.name.trim();
     if (!name) throw new ConvexError("Weka jina la njia ya malipo.");
@@ -57,7 +57,7 @@ export const upsert = mutation({
 export const move = mutation({
   args: { id: v.id("paymentMethods"), direction: v.number() },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx);
+    const user = await requireManagerOrPermission(ctx, "accounts.manage");
     const rows = filterScoped(user, await scopedRows(ctx, user, "paymentMethods")).sort((x, y) => x.sortOrder - y.sortOrder || x._creationTime - y._creationTime);
     const i = rows.findIndex((r) => r._id === a.id); const j = i + (a.direction < 0 ? -1 : 1);
     if (i < 0 || j < 0 || j >= rows.length) return;
@@ -70,7 +70,7 @@ export const move = mutation({
 export const remove = mutation({
   args: { id: v.id("paymentMethods") },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx);
+    const user = await requireManagerOrPermission(ctx, "accounts.manage");
     const row = await ctx.db.get("paymentMethods", a.id);
     if (!canAccessRecord(user, row)) throw new ConvexError("Njia hii ya malipo haipo kwenye biashara yako.");
     await ctx.db.delete("paymentMethods", a.id);
@@ -82,7 +82,7 @@ export const remove = mutation({
 export const seedDefaults = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireManager(ctx);
+    const user = await requireManagerOrPermission(ctx, "accounts.manage");
     const scope = await resolveWriteScope(ctx, user);
     const rows = filterScoped(user, await scopedRows(ctx, user, "paymentMethods"));
     if (rows.length) return 0;

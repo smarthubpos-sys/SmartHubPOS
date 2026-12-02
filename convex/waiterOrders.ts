@@ -520,24 +520,35 @@ export const searchBillsForFinder = query({
       wanted.add(padded);
       wanted.add(`${prefix}${padded}`);
     }
-    const rows = await ctx.db.query("waiterOrders")
-      .withIndex("by_scope_status", q => q.eq("tenantId", scope.tenantId))
-      .collect();
     const words = raw.toLowerCase().split(/\s+/).filter(Boolean); // every word typed must be in the name, in any order
     const hasWords = (text: string) => { const t = text.toLowerCase(); return words.every((w) => t.includes(w)); };
-    // A manager / admin / owner audits EVERY waiter's bills (also those the waiter has not sent to the cashier yet); a cashier still sees only sent ones.
-    const seesAll = await isManagerRole(ctx, user);
+    // A manager / admin / owner, or anyone given the sales reports (sales.reports.view), audits EVERY waiter's bills (also those the waiter
+    // has not sent to the cashier yet); a plain cashier still sees only the bills sent to him. The waiter's NAME is searchable by everybody
+    // for the bills he may see: a cashier who takes the waiters' money must be able to find them by name.
+    const seesAll = (await isManagerRole(ctx, user)) || (await roleHasPermission(ctx, user, "sales.reports.view"));
     const rights = {
       canPrint: await roleHasPermission(ctx, user, "sales.print"),
       canEdit: await roleHasPermission(ctx, user, "sales.edit"),
       canVoid: await roleHasPermission(ctx, user, "sales.void"),
     };
-    return rows
+    // Never read every bill of the business (tens of thousands on a busy one: the finder froze or failed). Bounded, index-driven reads instead:
+    const found = new Map<string, Doc<"waiterOrders">>();
+    // 1) an invoice number goes straight through its index;
+    for (const no of wanted) for (const o of await ctx.db.query("waiterOrders").withIndex("by_tenant_invoice_no", q => q.eq("tenantId", scope.tenantId).eq("invoiceNo", no)).take(20)) found.set(String(o._id), o);
+    // 2) a waiter's name: the matching waiters first, then the newest bills of each of them;
+    const waiterIds = new Set<string>();
+    for (const u of await ctx.db.query("users").withIndex("by_scope", q => q.eq("tenantId", scope.tenantId)).take(2000)) {
+      if (hasWords(`${u.name ?? ""} ${u.username ?? ""}`) && waiterIds.size < 30) waiterIds.add(String(u._id));
+    }
+    for (const id of waiterIds) for (const o of await ctx.db.query("waiterOrders").withIndex("by_waiter", q => q.eq("waiterId", id as Id<"users">)).order("desc").take(400)) found.set(String(o._id), o);
+    // 3) a customer name: the newest bills of the business, a bounded number.
+    for (const o of await ctx.db.query("waiterOrders").withIndex("by_scope_status", q => q.eq("tenantId", scope.tenantId)).order("desc").take(4000)) if (hasWords(o.customerName) || hasWords(o.waiterName)) found.set(String(o._id), o);
+    return [...found.values()]
       .filter(o => orderInScope(user, scope, o)
         && o.status !== "cancelled" // a deleted bill is removed for good; only old records cancelled before this change are still hidden here
         && (!isWaiter(user.role) || o.branchId === scope.branchId)
         && (seesAll || billVisible(user, o))
-        && (!!o.invoiceNo && wanted.has(o.invoiceNo) || hasWords(o.customerName) || (seesAll && hasWords(o.waiterName))))
+        && (!!o.invoiceNo && wanted.has(o.invoiceNo) || hasWords(o.customerName) || hasWords(o.waiterName) || waiterIds.has(String(o.waiterId))))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 1000)
       .map(o => ({

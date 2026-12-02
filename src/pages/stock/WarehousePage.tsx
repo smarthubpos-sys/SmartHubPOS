@@ -9,7 +9,7 @@ import { errorText, tr } from "@/lib/i18n.ts";
 export default function WarehousePage() {
   const warehouses = useQuery(api.warehouses.list, {});
   const balances = useQuery(api.warehouses.stockBalances, {});
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const transfers = useQuery(api.warehouses.transfers, {});
   const createWarehouse = useMutation(api.warehouses.create);
   const receive = useMutation(api.warehouses.receive);

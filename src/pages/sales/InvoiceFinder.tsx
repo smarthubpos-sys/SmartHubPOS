@@ -149,7 +149,7 @@ function SellingPointBillActions({
     discount: String(line.discount ?? 0), productName: line.productName,
   })));
   const [busy, setBusy] = useState(false);
-  const products = useQuery(api.products.listActive, editing ? {} : "skip");
+  const products = useQuery(api.products.listPicker, editing ? {} : "skip");
   const cancelled = bill.status === "cancelled";
   const showEdit = bill.canEdit; // a bill received by the cashier or already paid can still be changed: the money is given back first
   const showVoid = bill.canVoid;
@@ -310,7 +310,7 @@ function ViewTable({ d }: { d: Full }) {
 
 function EditForm({ d, onDone, onCancel }: { d: Full; onDone: () => void; onCancel: () => void }) {
   const editInvoice = useMutation(api.sales.editInvoice);
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const methods = usePaymentMethods();
   const inv = d.invoice;
   const [lines, setLines] = useState<EditLine[]>(() => d.lines.map((l) => ({ productId: String(l.productId), name: l.productName, qty: String(l.qty), price: String(l.unitPrice), discount: String(l.discount) })));

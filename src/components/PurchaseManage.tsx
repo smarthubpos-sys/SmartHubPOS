@@ -103,7 +103,7 @@ const asLines = (lines: Array<{ productId: Id<"products">; qty: number; unitCost
 
 function InvoiceEditDialog({ id, onClose }: { id: Id<"purchases">; onClose: () => void }) {
   const data = useQuery(api.purchasingEdit.purchaseForEdit, { purchaseId: id });
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const suppliers = useQuery(api.suppliers.list, {});
   return (
     <Overlay title={tr("Hariri Purchase Invoice {0}", [data?.purchase.invoiceNo ?? data?.purchase.internalRef ?? ""])} onClose={onClose}>
@@ -144,7 +144,7 @@ function InvoiceEditForm({ id, data, products, suppliers, onClose }: { id: Id<"p
 
 function OrderEditDialog({ id, onClose }: { id: Id<"purchaseOrders">; onClose: () => void }) {
   const data = useQuery(api.purchasingEdit.orderForEdit, { orderId: id });
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   const suppliers = useQuery(api.suppliers.list, {});
   return (
     <Overlay title={tr("Hariri Purchase Order {0}", [data?.order.orderRef ?? ""])} onClose={onClose}>
@@ -182,7 +182,7 @@ function OrderEditForm({ id, data, products, suppliers, onClose }: { id: Id<"pur
 
 function GrnEditDialog({ id, onClose }: { id: Id<"goodsReceivedNotes">; onClose: () => void }) {
   const data = useQuery(api.purchasingEdit.grnForEdit, { grnId: id });
-  const products = useQuery(api.products.listActive, {});
+  const products = useQuery(api.products.listPicker, {});
   return (
     <Overlay title={tr("Hariri GRN {0}", [data?.grn.grnRef ?? ""])} onClose={onClose}>
       {!data || !products ? <p className="text-sm text-muted-foreground">{tr("Inapakia…")}</p> : <GrnEditForm id={id} data={data} products={products} onClose={onClose} />}

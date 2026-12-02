@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState } from "react";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
+import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
-import type { Id } from "@/convex/_generated/dataModel";
+import type { Doc, Id } from "@/convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import SearchSelect from "@/components/SearchSelect.tsx";
@@ -26,124 +27,54 @@ async function save(fn: () => Promise<unknown>, okMessage = tr("Taarifa zimehifa
 
 const emptyProduct = { itemCode: "", partNumber: "", name: "", description: "", barcode: "", groupId: "", unitId: "", sellingPrice: "0", openingQty: "0", openingCost: "0", lastCost: "", reorderLevel: "", minStockLevel: "", trackSerialNumbers: "false", showInSales: "true", isStockItem: "true", trackBatchNumbers: "false", trackExpiry: "false", isActive: "true" };
 
+type Catalog = FunctionReturnType<typeof api.inventory.stockCatalog>;
+type CatalogRow = Catalog["products"][number];
+const PAGE = 50; // rows drawn at a time: with thousands of items, drawing them all freezes the screen (same rule as the Selling Point)
+
+/** Search words: every word must appear in the item's text (any order, any case). */
+const searchWords = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+/**
+ * Add / Modify Stock. Like the Selling Point it loads a SLIM catalog (stockCatalog: no invoices, no movements), draws one page of rows
+ * at a time, and fetches the full record of a single item only when it is opened for editing.
+ */
 function ProductsScreen() {
-  const data = useQuery(api.inventory.stockRegisters, { light: true });
-  const upsert = useMutation(api.products.upsert);
+  const data = useQuery(api.inventory.stockCatalog, {});
   const { canAdjust } = useStockRights();
   const [mode, setMode] = useState<"list" | "edit">("list");
   const [editingId, setEditingId] = useState("");
   const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState("");
   const [showInactive, setShowInactive] = useState(false);
-  const [f, setF] = useState<Record<string, string>>(emptyProduct);
-  const [busy, setBusy] = useState(false);
-  const set = (k: string, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const deferredSearch = useDeferredValue(search); // typing stays instant; the long list catches up a moment later
+  const full = useQuery(api.products.getById, mode === "edit" && editingId ? { id: editingId as Id<"products"> } : "skip");
 
   const nextCode = useMemo(() => {
     const used = (data?.products ?? []).map((p) => /^ITM-(\d+)$/.exec(p.itemCode)?.[1]).filter(Boolean).map(Number);
     return `ITM-${String((used.length ? Math.max(...used) : 0) + 1).padStart(4, "0")}`;
   }, [data]);
+  const index = useMemo(() => (data?.products ?? []).map((p) => ({ p, hay: `${p.name} ${p.itemCode} ${p.barcode} ${p.partNumber} ${p.groupName}`.toLowerCase() })), [data]);
+  const matched = useMemo(() => {
+    const words = searchWords(deferredSearch);
+    return index.filter(({ p, hay }) => (showInactive || p.isActive) && (!groupFilter || p.groupId === groupFilter) && words.every((w) => hay.includes(w))).map((x) => x.p);
+  }, [index, deferredSearch, groupFilter, showInactive]);
+  const filterKey = `${deferredSearch}|${groupFilter}|${showInactive}`;
+  const [pageState, setPageState] = useState({ key: filterKey, limit: PAGE });
+  const limit = pageState.key === filterKey ? pageState.limit : PAGE; // a new search / group starts from the first page again
+  const shown = useMemo(() => matched.slice(0, limit), [matched, limit]);
 
   if (!data) return loading;
-  const editing = data.products.find((p) => p._id === editingId);
 
-  const startEdit = (p?: (typeof data.products)[number]) => {
-    setEditingId(p?._id ?? "");
-    setF(p ? {
-      itemCode: p.itemCode, partNumber: p.partNumber, name: p.name, description: p.description, barcode: p.barcode,
-      groupId: p.groupId ?? "", unitId: p.unitId ?? "", sellingPrice: String(p.sellingPrice), openingQty: String(p.openingQty), openingCost: "0", lastCost: p.lastPurchaseCost ? String(p.lastPurchaseCost) : "",
-      reorderLevel: p.reorderLevel === null ? "" : String(p.reorderLevel), minStockLevel: p.minStockLevel === null ? "" : String(p.minStockLevel),
-      trackSerialNumbers: String(p.trackSerialNumbers), trackBatchNumbers: String(p.trackBatchNumbers), trackExpiry: String(p.trackExpiry), isActive: String(p.isActive), showInSales: String(p.onMenu), isStockItem: String(!p.isMenuItem),
-    } : { ...emptyProduct, itemCode: nextCode });
-    setMode("edit");
-  };
-
-  const submit = async () => {
-    if (!f.itemCode.trim() || !f.name.trim()) { toast.error(tr("Item code na jina la bidhaa vinahitajika.")); return; }
-    if (!(num(f.sellingPrice) >= 0) || f.sellingPrice === "") { toast.error(tr("Weka bei ya kuuzia sahihi.")); return; }
-    setBusy(true);
-    const ok = await save(() => upsert({
-      id: editingId ? (editingId as Id<"products">) : undefined,
-      itemCode: f.itemCode.trim(), partNumber: f.partNumber.trim() || undefined, name: f.name.trim(), description: f.description.trim() || undefined,
-      barcode: f.barcode.trim() || undefined, groupId: f.groupId ? (f.groupId as Id<"productGroups">) : undefined, unitId: f.unitId ? (f.unitId as Id<"unitsOfMeasure">) : undefined,
-      sellingPrice: num(f.sellingPrice),
-      openingQty: editingId ? undefined : num(f.openingQty), openingCost: editingId ? undefined : num(f.openingCost),
-      lastCost: editingId && f.lastCost.trim() !== "" ? num(f.lastCost) : undefined,
-      reorderLevel: f.reorderLevel === "" ? undefined : num(f.reorderLevel), minStockLevel: f.minStockLevel === "" ? undefined : num(f.minStockLevel),
-      trackSerialNumbers: f.trackSerialNumbers === "true", trackBatchNumbers: f.trackBatchNumbers === "true", trackExpiry: f.trackExpiry === "true", isActive: f.isActive === "true", showInSales: f.showInSales === "true", isStockItem: f.isStockItem === "true",
-    }), editingId ? tr("Bidhaa imebadilishwa.") : tr("Bidhaa mpya imesajiliwa."));
-    setBusy(false);
-    if (ok) setMode("list");
-  };
-
-  const field = (label: string, key: string, type = "text", hint?: string) => (
-    <label className="grid gap-1 text-sm">{label}
-      <Input type={type} step={type === "number" ? "any" : undefined} min={type === "number" ? 0 : undefined} value={f[key] ?? ""} onChange={(e) => set(key, e.target.value)} />
-      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-    </label>
-  );
-  const check = (label: string, key: string) => (
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f[key] === "true"} onChange={(e) => set(key, String(e.target.checked))} />{label}</label>
-  );
+  const startEdit = (p?: CatalogRow) => { setEditingId(p?._id ?? ""); setMode("edit"); };
 
   if (mode === "edit") {
-    return (
-      <div className="space-y-5">
-        <Button variant="outline" onClick={() => setMode("list")}>{tr("← Rudi kwenye orodha ya bidhaa")}</Button>
-        <h1 className="text-2xl font-bold">{editingId ? tr("Modify Stock — {0}", [editing?.name ?? ""]) : tr("Add Stock — sajili bidhaa mpya")}</h1>
-        <section className="grid gap-4 rounded-xl border p-5 md:grid-cols-2">
-          {field(tr("Item Code"), "itemCode")}
-          {field(tr("Jina la bidhaa"), "name")}
-          {field(tr("Part Number (hiari)"), "partNumber")}
-          {field(tr("Barcode (hiari)"), "barcode")}
-          <label className="grid gap-1 text-sm">{tr("Group")}
-            <select className={selectClass} value={f.groupId} onChange={(e) => set("groupId", e.target.value)}>
-              <option value="">{tr("-- Bila group --")}</option>
-              {data.groups.filter((g) => g.isActive || g._id === f.groupId).map((g) => <option key={g._id} value={g._id}>{g.name}</option>)}
-            </select>
-          </label>
-          <label className="grid gap-1 text-sm">{tr("Unit")}
-            <select className={selectClass} value={f.unitId} onChange={(e) => set("unitId", e.target.value)}>
-              <option value="">{tr("-- Bila unit --")}</option>
-              {data.units.filter((u) => u.isActive || u._id === f.unitId).map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
-            </select>
-          </label>
-          {field(tr("Bei ya kuuzia (Selling Price)"), "sellingPrice", "number", editingId ? tr("Bei mpya itatumika kwenye mauzo yajayo; invoices zilizopita hazibadiliki.") : undefined)}
-          {field(tr("Maelezo (hiari)"), "description")}
-          {f.isStockItem === "true" && field(tr("Reorder Level"), "reorderLevel", "number", tr("Ripoti ya Reorder itaonyesha bidhaa zilizo chini au sawa na kiwango hiki."))}
-          {f.isStockItem === "true" && field(tr("Minimum Stock Level"), "minStockLevel", "number")}
-          {f.isStockItem !== "true" ? (
-            <div className="rounded-md border border-sky-500/40 bg-sky-500/10 p-3 text-sm md:col-span-2">{tr("Bidhaa ya menu (si stock item): haina idadi wala thamani ya stock yake yenyewe. Inapouzwa inachukua malighafi zake kwenye recipe (Stock > Production). Bila recipe haiwezi kuuzwa, na malighafi zikiisha mfumo unakataa kuuza.")}</div>
-          ) : editingId ? (
-            <>
-            <div className="rounded-md border bg-muted/30 p-3 text-sm md:col-span-2">
-              
-              {tr("Stock iliyopo sasa:")} <b>{fmt(editing?.currentQty ?? 0, 4)} {editing?.unitName}</b>  {tr("· Cost wastani:")} <b>{fmt(editing?.cost ?? 0)}</b>.
-              <div className="mt-1 text-xs text-muted-foreground">{tr("Idadi haibadilishwi hapa. Ongeza stock kupitia Purchase, na rekebisha idadi kupitia Quantity Adjustment ili kila badiliko lirekodiwe kwenye ripoti.")}</div>
-            </div>
-            {field(tr("Last Cost (gharama ya mwisho kwa kipande)"), "lastCost", "number", tr("Ukiiweka, inahifadhiwa kama gharama ya mwisho ya ununuzi. Kama bidhaa haina cost bado, pia inatumika kuhesabu thamani ya stock na faida ya mauzo yajayo; mauzo yaliyopita hayabadiliki."))}
-            </>
-          ) : (
-            <>
-              {field(tr("Opening Quantity (stock ya kuanzia)"), "openingQty", "number", tr("Itarekodiwa kama movement ya 'opening'."))}
-              {field(tr("Opening Cost kwa kipande"), "openingCost", "number", tr("Inatumika kuhesabu thamani ya stock na faida."))}
-            </>
-          )}
-          <div className="flex flex-wrap gap-5 md:col-span-2">
-            {check(tr("Bidhaa ipo active (inaonekana kwenye mauzo na manunuzi)"), "isActive")}
-            {check(tr("Onyesha kwenye menyu ya mauzo (ikiwa haijatiki inabaki back office tu)"), "showInSales")}
-            {check(tr("Ni stock item (inafuatilia idadi). Ondoa tiki kwa bidhaa ya menu inayochukua kwenye recipe"), "isStockItem")}
-            {f.isStockItem === "true" && check(tr("Track expiry"), "trackExpiry")}
-            {f.isStockItem === "true" && check(tr("Track serial numbers"), "trackSerialNumbers")}
-            {f.isStockItem === "true" && check(tr("Track batch numbers"), "trackBatchNumbers")}
-          </div>
-          <div className="md:col-span-2"><Button disabled={busy} onClick={() => void submit()}>{busy ? tr("Inahifadhi…") : tr("Hifadhi")}</Button></div>
-        </section>
-      </div>
-    );
+    const row = data.products.find((p) => p._id === editingId);
+    const back = <Button variant="outline" onClick={() => setMode("list")}>{tr("← Rudi kwenye orodha ya bidhaa")}</Button>;
+    if (editingId && full === null) return <div className="space-y-4">{back}<p className="text-sm text-muted-foreground">{tr("Bidhaa haipo")}</p></div>;
+    if (editingId && (full === undefined || !row)) return loading;
+    return <ProductForm key={editingId || "new"} catalog={data} row={row} product={full ?? undefined} nextCode={nextCode} onBack={() => setMode("list")} />;
   }
 
-  const q = search.trim().toLowerCase();
-  const shown = data.products.filter((p) => (showInactive || p.isActive) && (!q || [p.name, p.itemCode, p.barcode, p.partNumber, p.groupName].some((x) => x.toLowerCase().includes(q))));
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -152,6 +83,9 @@ function ProductsScreen() {
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <Input className="max-w-sm" placeholder={tr("Tafuta jina, code au barcode…")} value={search} onChange={(e) => setSearch(e.target.value)} />
+        <select className={selectClass} value={groupFilter} aria-label={tr("Group")} onChange={(e) => setGroupFilter(e.target.value)}>
+          <option value="">{tr("Zote")}</option>{data.groups.map((g) => <option key={g._id} value={g._id}>{g.name}</option>)}
+        </select>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />{tr("Onyesha zilizozimwa")}</label>
       </div>
       <section className="overflow-hidden rounded-xl border">
@@ -171,8 +105,110 @@ function ProductsScreen() {
               ))}
             </tbody>
           </table>
-          {!shown.length && <p className="p-5 text-sm text-muted-foreground">{tr("Hakuna bidhaa. Bonyeza “＋ Add New Item” kusajili bidhaa ya kwanza.")}</p>}
+          {!matched.length && <p className="p-5 text-sm text-muted-foreground">{tr("Hakuna bidhaa. Bonyeza “＋ Add New Item” kusajili bidhaa ya kwanza.")}</p>}
         </div>
+      </section>
+      {matched.length > shown.length && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{tr("Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", [shown.length, matched.length])}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => setPageState({ key: filterKey, limit: limit + PAGE })}>{tr("Onyesha zaidi")}</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The add / modify form of ONE item. `product` is its full record (loaded on demand); `row` is its line of the slim catalog. */
+function ProductForm({ catalog, row, product, nextCode, onBack }: { catalog: Catalog; row?: CatalogRow; product?: Doc<"products">; nextCode: string; onBack: () => void }) {
+  const upsert = useMutation(api.products.upsert);
+  const editingId = product?._id ?? "";
+  const [busy, setBusy] = useState(false);
+  const [f, setF] = useState<Record<string, string>>(() => product && row ? {
+    itemCode: product.itemCode, partNumber: product.partNumber ?? "", name: product.name, description: product.description ?? "", barcode: product.barcode ?? "",
+    groupId: product.groupId ?? "", unitId: product.unitId ?? "", sellingPrice: String(product.sellingPrice), openingQty: String(product.openingQty), openingCost: "0", lastCost: product.lastPurchaseCost ? String(product.lastPurchaseCost) : "",
+    reorderLevel: product.reorderLevel == null ? "" : String(product.reorderLevel), minStockLevel: product.minStockLevel == null ? "" : String(product.minStockLevel),
+    trackSerialNumbers: String(!!product.trackSerialNumbers), trackBatchNumbers: String(!!product.trackBatchNumbers), trackExpiry: String(!!product.trackExpiry), isActive: String(product.isActive), showInSales: String(row.onMenu), isStockItem: String(!row.isMenuItem),
+  } : { ...emptyProduct, itemCode: nextCode });
+  const set = (k: string, v: string) => setF((p) => ({ ...p, [k]: v }));
+
+  const submit = async () => {
+    if (!f.itemCode.trim() || !f.name.trim()) { toast.error(tr("Item code na jina la bidhaa vinahitajika.")); return; }
+    if (!(num(f.sellingPrice) >= 0) || f.sellingPrice === "") { toast.error(tr("Weka bei ya kuuzia sahihi.")); return; }
+    setBusy(true);
+    const ok = await save(() => upsert({
+      id: editingId ? (editingId as Id<"products">) : undefined,
+      itemCode: f.itemCode.trim(), partNumber: f.partNumber.trim() || undefined, name: f.name.trim(), description: f.description.trim() || undefined,
+      barcode: f.barcode.trim() || undefined, groupId: f.groupId ? (f.groupId as Id<"productGroups">) : undefined, unitId: f.unitId ? (f.unitId as Id<"unitsOfMeasure">) : undefined,
+      sellingPrice: num(f.sellingPrice),
+      openingQty: editingId ? undefined : num(f.openingQty), openingCost: editingId ? undefined : num(f.openingCost),
+      lastCost: editingId && f.lastCost.trim() !== "" ? num(f.lastCost) : undefined,
+      reorderLevel: f.reorderLevel === "" ? undefined : num(f.reorderLevel), minStockLevel: f.minStockLevel === "" ? undefined : num(f.minStockLevel),
+      trackSerialNumbers: f.trackSerialNumbers === "true", trackBatchNumbers: f.trackBatchNumbers === "true", trackExpiry: f.trackExpiry === "true", isActive: f.isActive === "true", showInSales: f.showInSales === "true", isStockItem: f.isStockItem === "true",
+    }), editingId ? tr("Bidhaa imebadilishwa.") : tr("Bidhaa mpya imesajiliwa."));
+    setBusy(false);
+    if (ok) onBack();
+  };
+
+  const field = (label: string, key: string, type = "text", hint?: string) => (
+    <label className="grid gap-1 text-sm">{label}
+      <Input type={type} step={type === "number" ? "any" : undefined} min={type === "number" ? 0 : undefined} value={f[key] ?? ""} onChange={(e) => set(key, e.target.value)} />
+      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+    </label>
+  );
+  const check = (label: string, key: string) => (
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f[key] === "true"} onChange={(e) => set(key, String(e.target.checked))} />{label}</label>
+  );
+
+  return (
+    <div className="space-y-5">
+      <Button variant="outline" onClick={onBack}>{tr("← Rudi kwenye orodha ya bidhaa")}</Button>
+      <h1 className="text-2xl font-bold">{editingId ? tr("Modify Stock — {0}", [row?.name ?? ""]) : tr("Add Stock — sajili bidhaa mpya")}</h1>
+      <section className="grid gap-4 rounded-xl border p-5 md:grid-cols-2">
+        {field(tr("Item Code"), "itemCode")}
+        {field(tr("Jina la bidhaa"), "name")}
+        {field(tr("Part Number (hiari)"), "partNumber")}
+        {field(tr("Barcode (hiari)"), "barcode")}
+        <label className="grid gap-1 text-sm">{tr("Group")}
+          <select className={selectClass} value={f.groupId} onChange={(e) => set("groupId", e.target.value)}>
+            <option value="">{tr("-- Bila group --")}</option>
+            {catalog.groups.filter((g) => g.isActive || g._id === f.groupId).map((g) => <option key={g._id} value={g._id}>{g.name}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">{tr("Unit")}
+          <select className={selectClass} value={f.unitId} onChange={(e) => set("unitId", e.target.value)}>
+            <option value="">{tr("-- Bila unit --")}</option>
+            {catalog.units.filter((u) => u.isActive || u._id === f.unitId).map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
+          </select>
+        </label>
+        {field(tr("Bei ya kuuzia (Selling Price)"), "sellingPrice", "number", editingId ? tr("Bei mpya itatumika kwenye mauzo yajayo; invoices zilizopita hazibadiliki.") : undefined)}
+        {field(tr("Maelezo (hiari)"), "description")}
+        {f.isStockItem === "true" && field(tr("Reorder Level"), "reorderLevel", "number", tr("Ripoti ya Reorder itaonyesha bidhaa zilizo chini au sawa na kiwango hiki."))}
+        {f.isStockItem === "true" && field(tr("Minimum Stock Level"), "minStockLevel", "number")}
+        {f.isStockItem !== "true" ? (
+          <div className="rounded-md border border-sky-500/40 bg-sky-500/10 p-3 text-sm md:col-span-2">{tr("Bidhaa ya menu (si stock item): haina idadi wala thamani ya stock yake yenyewe. Inapouzwa inachukua malighafi zake kwenye recipe (Stock > Production). Bila recipe haiwezi kuuzwa, na malighafi zikiisha mfumo unakataa kuuza.")}</div>
+        ) : editingId ? (
+          <>
+          <div className="rounded-md border bg-muted/30 p-3 text-sm md:col-span-2">
+            {tr("Stock iliyopo sasa:")} <b>{fmt(row?.currentQty ?? 0, 4)} {row?.unitName}</b>  {tr("· Cost wastani:")} <b>{fmt(row?.cost ?? 0)}</b>.
+            <div className="mt-1 text-xs text-muted-foreground">{tr("Idadi haibadilishwi hapa. Ongeza stock kupitia Purchase, na rekebisha idadi kupitia Quantity Adjustment ili kila badiliko lirekodiwe kwenye ripoti.")}</div>
+          </div>
+          {field(tr("Last Cost (gharama ya mwisho kwa kipande)"), "lastCost", "number", tr("Ukiiweka, inahifadhiwa kama gharama ya mwisho ya ununuzi. Kama bidhaa haina cost bado, pia inatumika kuhesabu thamani ya stock na faida ya mauzo yajayo; mauzo yaliyopita hayabadiliki."))}
+          </>
+        ) : (
+          <>
+            {field(tr("Opening Quantity (stock ya kuanzia)"), "openingQty", "number", tr("Itarekodiwa kama movement ya 'opening'."))}
+            {field(tr("Opening Cost kwa kipande"), "openingCost", "number", tr("Inatumika kuhesabu thamani ya stock na faida."))}
+          </>
+        )}
+        <div className="flex flex-wrap gap-5 md:col-span-2">
+          {check(tr("Bidhaa ipo active (inaonekana kwenye mauzo na manunuzi)"), "isActive")}
+          {check(tr("Onyesha kwenye menyu ya mauzo (ikiwa haijatiki inabaki back office tu)"), "showInSales")}
+          {check(tr("Ni stock item (inafuatilia idadi). Ondoa tiki kwa bidhaa ya menu inayochukua kwenye recipe"), "isStockItem")}
+          {f.isStockItem === "true" && check(tr("Track expiry"), "trackExpiry")}
+          {f.isStockItem === "true" && check(tr("Track serial numbers"), "trackSerialNumbers")}
+          {f.isStockItem === "true" && check(tr("Track batch numbers"), "trackBatchNumbers")}
+        </div>
+        <div className="md:col-span-2"><Button disabled={busy} onClick={() => void submit()}>{busy ? tr("Inahifadhi…") : tr("Hifadhi")}</Button></div>
       </section>
     </div>
   );
@@ -181,7 +217,7 @@ function ProductsScreen() {
 /* ───────────────────────── Quantity Adjustment ───────────────────────── */
 
 function AdjustmentScreen() {
-  const data = useQuery(api.inventory.stockRegisters, { startDate: monthStart(), endDate: today(), light: true });
+  const data = useQuery(api.inventory.stockTakeSheet, { startDate: monthStart(), endDate: today() }); // active countable products + this month's adjustments only (no invoices / movements)
   const adjust = useMutation(api.inventory.adjust);
   const rights = useStockRights();
   const [productId, setProductId] = useState("");
@@ -189,6 +225,7 @@ function AdjustmentScreen() {
   const [date, setDate] = useState(today());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const options = useMemo(() => (data?.products ?? []).map((p) => ({ value: String(p._id), label: `${p.name} (${p.itemCode})`, hint: p.itemCode })), [data]);
   if (!data || !rights.ready) return loading;
   if (!rights.canAdjust) return <div className="space-y-3"><h1 className="text-2xl font-bold">{tr("Quantity Adjustment")}</h1><p className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">{tr("Huna ruhusa ya kubadili / kufuta stock. Muombe Super Admin akupe ruhusa hii.")}</p></div>;
   const product = data.products.find((p) => p._id === productId);
@@ -200,7 +237,7 @@ function AdjustmentScreen() {
       <section className="grid gap-4 rounded-xl border p-5 md:grid-cols-2">
         <label className="grid gap-1 text-sm">{tr("Bidhaa")}
           <SearchSelect value={productId} onChange={(v) => { setProductId(v); setCounted(""); }} placeholder={tr("Andika jina au code kutafuta bidhaa…")}
-            options={data.products.filter((p) => p.isActive && !p.isMenuItem).map((p) => ({ value: String(p._id), label: `${p.name} (${p.itemCode})`, hint: p.itemCode }))} />
+            options={options} />
         </label>
         <div className="rounded-md border bg-muted/30 p-3 text-sm">{product ? <>{tr("Stock ya mfumo:")} <b>{fmt(product.currentQty, 4)} {product.unitName}</b>  {tr("· Cost:")} {fmt(product.cost)}</> : tr("Chagua bidhaa kuona stock ya mfumo.")}</div>
         <label className="grid gap-1 text-sm">{tr("Kiasi kilichohesabiwa (kipya)")}<Input type="number" step="any" min="0" value={counted} onChange={(e) => setCounted(e.target.value)} /></label>
@@ -227,7 +264,7 @@ function AdjustmentScreen() {
 /* ───────────────────────── Group & Unit maintenance ───────────────────────── */
 
 function GroupsScreen() {
-  const data = useQuery(api.inventory.stockRegisters, { light: true });
+  const data = useQuery(api.inventory.stockCatalog, { withProducts: false }); // groups and units only: no products
   const upsertGroup = useMutation(api.products.upsertGroup);
   const upsertUnit = useMutation(api.products.upsertUnit);
   const [kind, setKind] = useState<"group" | "unit">("group");
@@ -281,7 +318,7 @@ function GroupsScreen() {
 
 function QuantityScreen({ kind }: { kind: "item-quantity" | "quantity" | "prices" | "reorder" | "out-of-stock" }) {
   // Only the quantity screens compare stock with the whole movement history; the others stay light.
-  const data = useQuery(api.inventory.stockRegisters, { light: !(kind === "item-quantity" || kind === "quantity") });
+  const data = useQuery(api.inventory.stockRegisters, { light: !(kind === "item-quantity" || kind === "quantity"), noEarnings: true });
   const reconcile = useMutation(api.inventory.reconcileMovements);
   const { canAdjust: canReconcile } = useStockRights();
   const [group, setGroup] = useState("");
@@ -321,7 +358,7 @@ function QuantityScreen({ kind }: { kind: "item-quantity" | "quantity" | "prices
           {canReconcile && <Button size="sm" onClick={() => void save(async () => { const r = await reconcile({}); if (!r.fixed) throw new Error(tr("Hakuna cha kusawazisha.")); }, tr("Historia ya movements imesawazishwa."))}>{tr("Sawazisha historia")}</Button>}
         </div>
       )}
-      <ReportTable title={titles[kind]} rows={rows} sumCols={sumCols} />
+      <ReportTable title={titles[kind]} rows={rows} sumCols={sumCols} pageSize={200} />
     </div>
   );
 }
@@ -332,7 +369,7 @@ function ClosingStockScreen() {
   const [date, setDate] = useState(today());
   const [applied, setApplied] = useState(today());
   const [group, setGroup] = useState("");
-  const groups = useQuery(api.inventory.stockRegisters, { light: true });
+  const groups = useQuery(api.inventory.stockCatalog, { withProducts: false }); // only the group list is needed here
   const data = useQuery(api.stockDaily.closingStock, { date: applied, groupId: group ? (group as Id<"productGroups">) : undefined });
   const yesterday = new Date(Date.parse(`${today()}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
   const show = (d: string) => { setDate(d); setApplied(d); };
@@ -359,6 +396,7 @@ function ClosingStockScreen() {
           </div>
           <ReportTable
             title={`${tr("Closing Stock")} ${data.date}`}
+            pageSize={200}
             sumCols={[tr("Thamani (cost)")]}
             note={tr("Mwanzo = stock aliyoanza nayo siku hiyo. Manunuzi, Marejesho (bili zilizorudishwa/kufutwa), Adjustment na Production/Transfer ni vilivyoongezeka au kubadilika. Mauzo ni vilivyotoka. Mwisho = Mwanzo + vilivyoongezeka - Mauzo. Thamani inatumia cost ya sasa ya bidhaa.")}
             rows={data.rows.map((r) => ({
@@ -381,8 +419,8 @@ function TransactionsScreen() {
       <div className="flex flex-wrap items-end justify-between gap-3"><h1 className="text-2xl font-bold">{tr("Transaction Quantity")}</h1><DateRange startDate={start} endDate={end} onStart={setStart} onEnd={setEnd} onApply={() => { setAppliedStart(start); setAppliedEnd(end); }} /></div>
       {!data ? loading : (
         <>
-          <ReportTable title={tr("Muhtasari kwa bidhaa")} sumCols={[]} rows={data.products.filter((p) => p.qtyIn || p.qtyOut || p.qtyBefore).map((p) => ({ Code: p.itemCode, Bidhaa: p.name, "Mwanzo": p.qtyBefore, "Ingizo": p.qtyIn, "Matumizi": p.qtyOut, "Mwisho": p.qtyEnd }))} />
-          <ReportTable title={tr("Stock movements")} rows={data.movements.map((m) => ({ Tarehe: m.date, Code: m.itemCode, Bidhaa: m.productName, Aina: trValue(m.type), Reference: m.reference, Ingizo: m.qtyIn, Matumizi: m.qtyOut, Balance: m.balance }))} />
+          <ReportTable title={tr("Muhtasari kwa bidhaa")} sumCols={[]} pageSize={200} rows={data.products.filter((p) => p.qtyIn || p.qtyOut || p.qtyBefore).map((p) => ({ Code: p.itemCode, Bidhaa: p.name, "Mwanzo": p.qtyBefore, "Ingizo": p.qtyIn, "Matumizi": p.qtyOut, "Mwisho": p.qtyEnd }))} />
+          <ReportTable title={tr("Stock movements")} pageSize={200} rows={data.movements.map((m) => ({ Tarehe: m.date, Code: m.itemCode, Bidhaa: m.productName, Aina: trValue(m.type), Reference: m.reference, Ingizo: m.qtyIn, Matumizi: m.qtyOut, Balance: m.balance }))} />
         </>
       )}
     </div>
@@ -392,24 +430,24 @@ function TransactionsScreen() {
 function HistoryScreen() {
   const [start, setStart] = useState("2000-01-01"); const [end, setEnd] = useState(today()); const [productId, setProductId] = useState("");
   const [appliedStart, setAppliedStart] = useState("2000-01-01"); const [appliedEnd, setAppliedEnd] = useState(today());
-  const data = useQuery(api.inventory.stockRegisters, { startDate: appliedStart, endDate: appliedEnd, light: true });
+  const catalog = useQuery(api.inventory.stockCatalog, {}); // slim list for the picker only
+  const p = useQuery(api.inventory.itemHistory, productId ? { productId: productId as Id<"products">, startDate: appliedStart, endDate: appliedEnd } : "skip"); // only this item's own movements
+  const options = useMemo(() => (catalog?.products ?? []).filter((x) => !x.isMenuItem).map((x) => ({ value: String(x._id), label: `${x.name} (${x.itemCode})`, hint: x.itemCode })), [catalog]);
+  const rows: Row[] = p ? [{ Tarehe: "—", Aina: tr("Salio la kuanzia"), Reference: "", Ingizo: 0, Matumizi: 0, Balance: p.qtyBefore }, ...p.rows.map((m) => ({ Tarehe: m.date, Aina: trValue(m.type), Reference: m.reference, Ingizo: m.qtyIn, Matumizi: m.qtyOut, Balance: m.balance }))] : [];
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3"><h1 className="text-2xl font-bold">{tr("Item History")}</h1><DateRange startDate={start} endDate={end} onStart={setStart} onEnd={setEnd} onApply={() => { setAppliedStart(start); setAppliedEnd(end); }} /></div>
-      {!data ? loading : (() => {
-        const p = data.products.find((x) => x._id === productId);
-        const rows: Row[] = p ? [{ Tarehe: "—", Aina: tr("Salio la kuanzia"), Reference: "", Ingizo: 0, Matumizi: 0, Balance: p.qtyBefore }, ...data.movements.filter((m) => m.productId === p._id).map((m) => ({ Tarehe: m.date, Aina: trValue(m.type), Reference: m.reference, Ingizo: m.qtyIn, Matumizi: m.qtyOut, Balance: m.balance }))] : [];
-        return (
-          <>
-            <label className="grid max-w-md gap-1 text-sm">{tr("Bidhaa")}
-              <SearchSelect value={productId} onChange={setProductId} placeholder={tr("Andika jina au code kutafuta bidhaa…")}
-                options={data.products.filter((x) => !x.isMenuItem).map((x) => ({ value: String(x._id), label: `${x.name} (${x.itemCode})`, hint: x.itemCode }))} />
-            </label>
-            {p && <div className="grid gap-3 sm:grid-cols-3"><Stat label={tr("Stock iliyopo")} value={`${fmt(p.currentQty, 4)} ${p.unitName}`} /><Stat label={tr("Bei ya kuuzia")} value={p.sellingPrice} /><Stat label={tr("Cost")} value={p.cost} /></div>}
-            {p ? <ReportTable title={tr("Historia — {0}", [p.name])} rows={rows} /> : <p className="text-sm text-muted-foreground">{tr("Chagua bidhaa kuona historia yake kamili.")}</p>}
-          </>
-        );
-      })()}
+      {!catalog ? loading : (
+        <>
+          <label className="grid max-w-md gap-1 text-sm">{tr("Bidhaa")}
+            <SearchSelect value={productId} onChange={setProductId} placeholder={tr("Andika jina au code kutafuta bidhaa…")} options={options} />
+          </label>
+          {!productId && <p className="text-sm text-muted-foreground">{tr("Chagua bidhaa kuona historia yake kamili.")}</p>}
+          {productId && p === undefined && loading}
+          {p && <div className="grid gap-3 sm:grid-cols-3"><Stat label={tr("Stock iliyopo")} value={`${fmt(p.currentQty, 4)} ${p.unitName}`} /><Stat label={tr("Bei ya kuuzia")} value={p.sellingPrice} /><Stat label={tr("Cost")} value={p.cost} /></div>}
+          {p && <ReportTable title={tr("Historia — {0}", [p.name])} rows={rows} pageSize={200} />}
+        </>
+      )}
     </div>
   );
 }
@@ -442,28 +480,41 @@ function TrackingScreen({ kind }: { kind: "expiry" | "serials" }) {
 }
 
 function BarcodesScreen() {
-  const data = useQuery(api.inventory.stockRegisters, { light: true });
+  const data = useQuery(api.inventory.stockCatalog, {});
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [copies, setCopies] = useState("1");
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(PAGE * 2);
+  const deferredSearch = useDeferredValue(search);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const active = useMemo(() => (data?.products ?? []).filter((p) => p.isActive).map((p) => ({ p, hay: `${p.name} ${p.itemCode} ${p.barcode}`.toLowerCase() })), [data]);
+  const matched = useMemo(() => { const words = searchWords(deferredSearch); return active.filter(({ hay }) => words.every((w) => hay.includes(w))).map((x) => x.p); }, [active, deferredSearch]);
   if (!data) return loading;
-  const chosen = data.products.filter((p) => picked[p._id]);
+  const chosen = active.filter(({ p }) => picked[p._id]).map((x) => x.p);
   const labels = chosen.flatMap((p) => Array.from({ length: Math.max(1, Math.floor(num(copies))) }, (_, i) => ({ p, i })));
+  const visible = matched.slice(0, limit);
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-bold print:hidden">{tr("Print Stock Barcodes")}</h1>
       <section className="space-y-3 rounded-xl border p-4 print:hidden">
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-xs">{tr("Nakala kwa kila bidhaa")}<Input className="w-28" type="number" min="1" value={copies} onChange={(e) => setCopies(e.target.value)} /></label>
-          <Button variant="outline" onClick={() => setPicked(Object.fromEntries(data.products.filter((p) => p.isActive).map((p) => [p._id, true])))}>{tr("Chagua zote")}</Button>
+          <Input className="w-64" placeholder={tr("Tafuta jina, code au barcode…")} value={search} onChange={(e) => { setSearch(e.target.value); setLimit(PAGE * 2); }} />
+          <Button variant="outline" onClick={() => setPicked(Object.fromEntries(matched.map((p) => [p._id, true])))}>{tr("Chagua zote")}</Button>
           <Button variant="outline" onClick={() => setPicked({})}>{tr("Ondoa zote")}</Button>
           <Button disabled={!chosen.length} onClick={() => printElement(labelsRef.current, "A4")}>{tr("Print labels (")}{labels.length})</Button>
         </div>
         <div className="grid max-h-72 gap-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-          {data.products.filter((p) => p.isActive).map((p) => (
+          {visible.map((p) => (
             <label key={p._id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!picked[p._id]} onChange={(e) => setPicked((o) => ({ ...o, [p._id]: e.target.checked }))} />{p.name} <span className="text-muted-foreground">({p.barcode || p.itemCode})</span></label>
           ))}
         </div>
+        {matched.length > visible.length && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-muted-foreground">{tr("Zinaonyeshwa {0} kati ya {1}. Tumia kutafuta / group kupunguza.", [visible.length, matched.length])}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => setLimit((n) => n + PAGE * 2)}>{tr("Onyesha zaidi")}</Button>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">{tr("Label inaonyesha jina, bei na namba ya barcode (au item code kama barcode haijawekwa). Kuchapa mistari ya barcode (bars) kunahitaji barcode font au maktaba ya barcode kwenye printer yako.")}</p>
       </section>
       <div ref={labelsRef} className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 print:grid-cols-3">

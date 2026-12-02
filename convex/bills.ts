@@ -2,7 +2,7 @@ import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
-import { canAccessRecord, canUseAccount, filterScoped, logAudit, requireActiveUser, requireManager, requireManagerOrPermission, resolveWriteScope, scopedRows, requirePermission, visibleAccounts } from "./access";
+import { canAccessRecord, canUseAccount, filterScoped, logAudit, requireActiveUser, requireManagerOrPermission, resolveWriteScope, scopedRows, requirePermission, visibleAccounts } from "./access";
 import { getSystemAccount, methodAccount, postSystemJournal, roundMoney } from "./ledger";
 import { normaliseSplits } from "./paymentMethods";
 
@@ -100,7 +100,7 @@ export const categories = query({
 export const addCategory = mutation({
   args: { name: v.string() },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const scope = await resolveWriteScope(ctx, user);
     if (!scope.tenantId) throw new ConvexError("Chagua biashara kwanza.");
     const name = cleanName(a.name);
@@ -119,7 +119,7 @@ export const addCategory = mutation({
 export const removeCategory = mutation({
   args: { categoryId: v.id("expenseCategories") },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const row = await ctx.db.get("expenseCategories", a.categoryId);
     if (!row || row.tenantId !== user.tenantId) throw new ConvexError("Aina haipatikani.");
     await ctx.db.delete("expenseCategories", a.categoryId);
@@ -149,7 +149,7 @@ export const payments = query({
 export const create = mutation({
   args: { vendor: v.string(), category: v.string(), expenseAccountId: v.optional(v.id("accounts")), billNumber: v.optional(v.string()), billDate: v.string(), dueDate: v.string(), amount: v.number(), notes: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const scope = await resolveWriteScope(ctx, user);
     const chosen = a.expenseAccountId ? await chosenExpenseAccount(ctx, user, scope, a.expenseAccountId) : null;
     const exp = chosen ? { code: chosen.code, name: chosen.name } : await expenseAccountFor(ctx, scope.tenantId, a.category);
@@ -174,7 +174,7 @@ export const create = mutation({
 export const pay = mutation({
   args: { billId: v.id("bills"), amount: v.number(), method: v.string(), methodId: v.optional(v.id("paymentMethods")), paymentDate: v.string(), reference: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const bill = await ctx.db.get("bills", a.billId);
     if (!bill || !canAccessRecord(user, bill)) throw new ConvexError("Bili haipatikani.");
     if (bill.status === "void") throw new ConvexError("Bili hii imebatilishwa.");
@@ -199,7 +199,7 @@ export const pay = mutation({
 export const unpayBill = mutation({
   args: { paymentId: v.id("billPayments") },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const p = await ctx.db.get("billPayments", a.paymentId);
     const bill = p ? await ctx.db.get("bills", p.billId) : null;
     if (!p || !bill || !canAccessRecord(user, bill)) throw new ConvexError("Malipo hayapatikani.");
@@ -243,7 +243,7 @@ export const approve = mutation({
 export const voidBill = mutation({
   args: { billId: v.id("bills") },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const bill = await ctx.db.get("bills", a.billId);
     if (!bill || !canAccessRecord(user, bill)) throw new ConvexError("Bili haipatikani.");
     if (bill.paidAmount > 0) throw new ConvexError("Bili iliyolipwa kiasi haiwezi kubatilishwa.");
@@ -262,7 +262,7 @@ export const voidBill = mutation({
 export const update = mutation({
   args: { billId: v.id("bills"), vendor: v.string(), category: v.string(), expenseAccountId: v.optional(v.id("accounts")), billNumber: v.optional(v.string()), billDate: v.string(), dueDate: v.string(), amount: v.number(), notes: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const bill = await ctx.db.get("bills", a.billId);
     if (!bill || !canAccessRecord(user, bill)) throw new ConvexError("Bili haipatikani.");
     if (bill.status === "void") throw new ConvexError("Bili iliyobatilishwa haiwezi kuhaririwa.");

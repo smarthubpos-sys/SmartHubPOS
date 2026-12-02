@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { Printer } from "lucide-react";
@@ -15,6 +16,35 @@ import { useStockRights } from "@/hooks/use-stock-rights.ts";
 const selectClass = "h-10 rounded-md border bg-background px-3";
 const PAGE = 100;
 const loading = <div className="p-6 text-sm text-muted-foreground">{tr("Inapakia taarifa za stock…")}</div>;
+
+type TakeProduct = FunctionReturnType<typeof api.inventory.stockTakeSheet>["products"][number];
+type DayFigures = { later: number; inflow: number; sold: number };
+/** "Mfumo" = the stock the system had on the chosen date (today's quantity minus what moved after that date). */
+const sysQtyOf = (p: { currentQty: number }, day: DayFigures | undefined) => Math.round((p.currentQty - (day?.later ?? 0)) * 1e8) / 1e8;
+const words = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+/** One row of the counting sheet. memo: typing a count re-draws only that row, not the whole page. */
+const TakeRow = memo(function TakeRow({ p, day, raw, onCount }: { p: TakeProduct; day: DayFigures | undefined; raw: string; onCount: (id: string, value: string) => void }) {
+  const sys = sysQtyOf(p, day);
+  const net = day ? day.inflow - day.sold : 0;
+  const has = raw !== "";
+  const diff = has ? round2(num(raw) - sys) : 0;
+  const value = round2(Math.abs(diff) * p.cost);
+  return (
+    <tr className="border-t">
+      <td className="p-2 text-muted-foreground">{p.itemCode}</td>
+      <td className="p-2 font-medium">{p.name}</td>
+      <td className="p-2 text-muted-foreground">{p.groupName}</td>
+      <td className="p-2 text-right tabular-nums">{fmt(sys - net, 4)}</td>
+      <td className="p-2 text-right tabular-nums">{fmt(day?.inflow ?? 0, 4)}</td>
+      <td className="p-2 text-right tabular-nums">{fmt(day?.sold ?? 0, 4)}</td>
+      <td className="p-2 text-right tabular-nums">{fmt(sys, 4)} {p.unitName}</td>
+      <td className="p-2 text-right"><Input className="ml-auto h-8 w-28 text-right print:border-b print:border-black" type="number" step="any" min="0" inputMode="decimal" value={raw} onChange={(e) => onCount(String(p._id), e.target.value)} aria-label={`${tr("Iliyohesabiwa")} ${p.name}`} /></td>
+      <td className={`p-2 text-right tabular-nums ${has && diff < 0 ? "text-destructive" : has && diff > 0 ? "text-emerald-700" : ""}`}>{has ? `${diff > 0 ? "+" : ""}${fmt(diff, 4)}` : ""}</td>
+      <td className={`p-2 text-right tabular-nums ${has && diff < 0 ? "text-destructive" : ""}`}>{has && diff !== 0 ? fmt(diff < 0 ? -value : value) : ""}</td>
+    </tr>
+  );
+});
 
 /* ───────────────────────── Stock Taking (active): count, compare, correct ───────────────────────── */
 
@@ -46,27 +76,31 @@ export function StockTakeScreen() {
   const day = useQuery(api.stockDaily.stockTakeDay, { date }); // light: only the movements from the chosen day onwards
   const dayRows = useMemo(() => new Map((day ?? []).map((r) => [r.productId, r])), [day]);
 
-  const products = useMemo(() => (data?.products ?? []).filter((p) => p.isActive && !p.isMenuItem), [data]);
-  // "Mfumo" = the stock the system had on the chosen date (not just today's), so counting for yesterday compares with yesterday.
-  const curQty = useMemo(() => new Map(products.map((p) => [String(p._id), p.currentQty])), [products]);
-  const dayNet = (id: string) => { const r = dayRows.get(id); return r ? r.inflow - r.sold : 0; };
-  const sysQty = (id: string) => Math.round(((curQty.get(id) ?? 0) - (dayRows.get(id)?.later ?? 0)) * 1e8) / 1e8; // stock on the chosen day
-  const lines = useMemo(() => products.map((p) => {
-    const raw = counted[p._id];
-    const has = raw !== undefined && raw !== "";
-    const sys = Math.round((p.currentQty - (dayRows.get(String(p._id))?.later ?? 0)) * 1e8) / 1e8;
-    const diff = has ? round2(num(raw) - sys) : 0;
-    return { p, has, diff, value: round2(Math.abs(diff) * p.cost) };
-  }), [products, counted, dayRows]);
+  const products = data?.products;
+  const byId = useMemo(() => new Map((products ?? []).map((p) => [String(p._id), p])), [products]);
+  const index = useMemo(() => (products ?? []).map((p) => ({ p, hay: `${p.name} ${p.itemCode} ${p.barcode}`.toLowerCase() })), [products]);
+  const deferredSearch = useDeferredValue(search); // typing stays instant; the long list catches up a moment later
+  const onCount = useCallback((id: string, value: string) => setCounted((o) => ({ ...o, [id]: value })), []);
+  // Only what was actually counted is calculated: the sheet may hold thousands of products, a count only a few.
+  const entered = useMemo(() => {
+    const out: Array<{ p: TakeProduct; diff: number; value: number }> = [];
+    for (const [id, raw] of Object.entries(counted)) {
+      if (raw === "") continue;
+      const p = byId.get(id);
+      if (!p) continue;
+      const diff = round2(num(raw) - sysQtyOf(p, dayRows.get(id)));
+      out.push({ p, diff, value: round2(Math.abs(diff) * p.cost) });
+    }
+    return out;
+  }, [counted, byId, dayRows]);
+  const different = entered.filter((l) => Math.abs(l.diff) > 1e-9);
+  const matched = useMemo(() => { const w = words(deferredSearch); return index.filter(({ p, hay }) => (!group || p.groupId === group) && w.every((x) => hay.includes(x))).map((x) => x.p); }, [index, group, deferredSearch]);
+  const diffIds = onlyDiff ? new Set(different.map((l) => String(l.p._id))) : null;
+  const shown = diffIds ? matched.filter((p) => diffIds.has(String(p._id))) : matched;
 
   if (!data || !rights.ready || !day) return loading;
 
-  const shown = lines.filter(({ p, diff, has }) => (!group || p.groupId === group)
-    && (!search.trim() || `${p.name} ${p.itemCode} ${p.barcode}`.toLowerCase().includes(search.trim().toLowerCase()))
-    && (!onlyDiff || (has && Math.abs(diff) > 1e-9)));
   const visible = shown.slice(0, limit);
-  const entered = lines.filter((l) => l.has);
-  const different = entered.filter((l) => Math.abs(l.diff) > 1e-9);
   const shortage = round2(different.filter((l) => l.diff < 0).reduce((n, l) => n + l.value, 0));
   const overage = round2(different.filter((l) => l.diff > 0).reduce((n, l) => n + l.value, 0));
   const sellValue = round2(different.filter((l) => l.diff < 0).reduce((n, l) => n + Math.abs(l.diff) * l.p.sellingPrice, 0));
@@ -119,13 +153,13 @@ export function StockTakeScreen() {
             <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} />{tr("Zenye tofauti tu")}</label>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label={tr("Bidhaa zilizohesabiwa")} value={`${entered.length} / ${products.length}`} />
+            <Stat label={tr("Bidhaa zilizohesabiwa")} value={`${entered.length} / ${data.products.length}`} />
             <Stat label={tr("Zenye tofauti")} value={different.length} />
             <Stat label={tr("Thamani ya upungufu")} value={shortage} />
             <Stat label={tr("Thamani ya ziada")} value={overage} />
           </div>
           <div className="flex flex-wrap gap-2 print:hidden">
-            <Button variant="outline" size="sm" onClick={() => setCounted((o) => ({ ...o, ...Object.fromEntries(shown.filter((l) => !l.has).map(({ p }) => [p._id, String(sysQty(String(p._id)))])) }))}>{tr("Jaza kiasi cha mfumo kwa zilizobaki")}</Button>
+            <Button variant="outline" size="sm" onClick={() => setCounted((o) => ({ ...o, ...Object.fromEntries(shown.filter((p) => (o[p._id] ?? "") === "").map((p) => [p._id, String(sysQtyOf(p, dayRows.get(String(p._id))))])) }))}>{tr("Jaza kiasi cha mfumo kwa zilizobaki")}</Button>
             <Button variant="outline" size="sm" onClick={() => setCounted({})}>{tr("Futa hesabu zote")}</Button>
             <Button variant="outline" size="sm" onClick={() => { setLimit(Infinity); window.setTimeout(() => { printElement(sheetRef.current, "A4"); setLimit(PAGE); }, 150); }}><Printer className="mr-1 h-4 w-4" />{tr("Chapisha karatasi ya kuhesabia")}</Button>
             <Button size="sm" disabled={busy || !entered.length} onClick={() => void submit()}>{busy ? tr("Inahifadhi…") : tr("Hifadhi Stock Take")}</Button>
@@ -136,20 +170,7 @@ export function StockTakeScreen() {
               <thead className="sticky top-0 bg-muted/60"><tr>{[tr("Code"), tr("Bidhaa"), tr("Group"), tr("Mwanzo"), tr("Imeingia"), tr("Mauzo"), tr("Mfumo"), tr("Iliyohesabiwa"), tr("Tofauti"), tr("Thamani ya tofauti")].map((h, i) => <th key={h} className={`p-2 font-semibold ${i >= 3 ? "text-right" : ""}`}>{h}</th>)}</tr></thead>
               <tbody>
                 {shown.length === 0 && <tr><td colSpan={10} className="p-3 text-muted-foreground">{tr("Hakuna bidhaa inayolingana.")}</td></tr>}
-                {visible.map(({ p, has, diff, value }) => (
-                  <tr key={p._id} className="border-t">
-                    <td className="p-2 text-muted-foreground">{p.itemCode}</td>
-                    <td className="p-2 font-medium">{p.name}</td>
-                    <td className="p-2 text-muted-foreground">{p.groupName}</td>
-                    <td className="p-2 text-right tabular-nums">{fmt(sysQty(String(p._id)) - dayNet(String(p._id)), 4)}</td>
-                    <td className="p-2 text-right tabular-nums">{fmt(dayRows.get(String(p._id))?.inflow ?? 0, 4)}</td>
-                    <td className="p-2 text-right tabular-nums">{fmt(dayRows.get(String(p._id))?.sold ?? 0, 4)}</td>
-                    <td className="p-2 text-right tabular-nums">{fmt(sysQty(String(p._id)), 4)} {p.unitName}</td>
-                    <td className="p-2 text-right"><Input className="ml-auto h-8 w-28 text-right print:border-b print:border-black" type="number" step="any" min="0" inputMode="decimal" value={counted[p._id] ?? ""} onChange={(e) => setCounted((o) => ({ ...o, [p._id]: e.target.value }))} aria-label={`${tr("Iliyohesabiwa")} ${p.name}`} /></td>
-                    <td className={`p-2 text-right tabular-nums ${has && diff < 0 ? "text-destructive" : has && diff > 0 ? "text-emerald-700" : ""}`}>{has ? `${diff > 0 ? "+" : ""}${fmt(diff, 4)}` : ""}</td>
-                    <td className={`p-2 text-right tabular-nums ${has && diff < 0 ? "text-destructive" : ""}`}>{has && diff !== 0 ? fmt(diff < 0 ? -value : value) : ""}</td>
-                  </tr>
-                ))}
+                {visible.map((p) => <TakeRow key={p._id} p={p} day={dayRows.get(String(p._id))} raw={counted[p._id] ?? ""} onCount={onCount} />)}
               </tbody>
             </table>
           </div>
@@ -216,7 +237,7 @@ export function StockValueScreen() {
       </div>
       <ReportTable title={tr("Thamani kwa group")} sumCols={[tr("Bidhaa"), tr("Thamani (cost)"), tr("Thamani (bei)")]}
         rows={[...byGroup.values()].sort((a, b) => b.cost - a.cost).map((g) => ({ Group: g.name, Bidhaa: g.items, "Thamani (cost)": g.cost, "Thamani (bei)": g.retail, "% ya jumla": share(g.cost) }))} />
-      <ReportTable title={tr("Thamani ya stock kwa bidhaa")} sumCols={[tr("Thamani (cost)"), tr("Thamani (bei)"), tr("Faida inayotarajiwa")]}
+      <ReportTable title={tr("Thamani ya stock kwa bidhaa")} pageSize={200} sumCols={[tr("Thamani (cost)"), tr("Thamani (bei)"), tr("Faida inayotarajiwa")]}
         note={tr("Thamani ya cost inatumia gharama ya wastani (weighted average) ya kila bidhaa; thamani ya bei inatumia bei ya kuuzia. Bidhaa zimepangwa kuanzia yenye thamani kubwa.")}
         rows={list.map((p) => ({ Code: p.itemCode, Bidhaa: p.name, Group: p.groupName, Unit: p.unitName, Stock: p.currentQty, Cost: p.cost, "Thamani (cost)": p.stockValue, "Bei ya kuuzia": p.sellingPrice, "Thamani (bei)": p.retailValue, "Faida inayotarajiwa": round2(p.retailValue - p.stockValue), "% ya jumla": share(p.stockValue) }))} />
     </div>

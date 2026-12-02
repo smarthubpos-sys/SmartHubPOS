@@ -1,6 +1,6 @@
 import { ingredientOnlyIds, onSalesMenu } from "./menuVisibility";
 import { isMenuItem } from "./autoProduce";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessRecord, filterScoped, logAudit, normalizeRole, requireActiveUser, resolveWriteScope, requirePermission, scopedRows } from "./access";
@@ -139,9 +139,12 @@ const costOf = (p: Pick<Doc<"products">, "weightedAvgCost" | "lastPurchaseCost">
  * against the sum of stock movements, so differences are visible instead of hidden.
  */
 export const stockRegisters = query({
-  args: { startDate: v.optional(v.string()), endDate: v.optional(v.string()), light: v.optional(v.boolean()) },
+  args: { startDate: v.optional(v.string()), endDate: v.optional(v.string()), light: v.optional(v.boolean()), noEarnings: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
     const user = await requirePermission(ctx, "stock.view", "stock");
+    // A product list without dates (light) draws no earnings, adjustments or movements: do not read every invoice, invoice line,
+    // waiter collection and adjustment of the business just to throw them away.
+    const productsOnly = (a.light === true && !a.startDate && !a.endDate) || a.noEarnings === true; // noEarnings: the quantity reports compare stock with movements but never draw earnings
     // Fast path: only the movements from the period start onwards are read (opening balance = stock now minus those movements).
     // Screens that list products only read no movements at all. Callers that do not ask for `light` get the full, reconciled history.
     const fullHistory = a.light !== true;
@@ -153,8 +156,8 @@ export const stockRegisters = query({
       !needMovements ? Promise.resolve([] as Doc<"stockMovements">[]) : partial
         ? ctx.db.query("stockMovements").withIndex("by_tenant_date", (q) => q.eq("tenantId", user.tenantId!).gte("movementDate", a.startDate!)).collect()
         : scopedRows(ctx, user, "stockMovements"),
-      scopedRows(ctx, user, "stockAdjustments"),
-      user.tenantId
+      productsOnly ? Promise.resolve([] as Doc<"stockAdjustments">[]) : scopedRows(ctx, user, "stockAdjustments"),
+      productsOnly ? Promise.resolve([] as Doc<"invoices">[]) : user.tenantId
         ? ctx.db.query("invoices").withIndex("by_tenant_date", (q) => { const b = q.eq("tenantId", user.tenantId!); if (a.startDate && a.endDate) return b.gte("invoiceDate", a.startDate).lte("invoiceDate", a.endDate); if (a.startDate) return b.gte("invoiceDate", a.startDate); if (a.endDate) return b.lte("invoiceDate", a.endDate); return b; }).collect()
         : scopedRows(ctx, user, "invoices"),
     ]);
@@ -241,7 +244,7 @@ export const stockRegisters = query({
       }
     }
     // Selling Point (waiter) sales: their stock left the shelf when the waiter sent / printed the order; the sale counts on the day the cashier received the money.
-    if (user.tenantId) {
+    if (user.tenantId && !productsOnly) {
       const tenantId = user.tenantId;
       const collections = filterScoped(user, await ctx.db.query("waiterCollections").withIndex("by_tenant_date", (q) => {
         const b = q.eq("tenantId", tenantId);
@@ -318,6 +321,87 @@ export const stockTakeSheet = query({
     const adjustments = filterScoped(user, adjRaw).sort((x, y) => y.adjustmentDate.localeCompare(x.adjustmentDate))
       .map((x) => ({ _id: x._id, date: x.adjustmentDate, productName: pById.get(String(x.productId))?.name ?? "Bidhaa", itemCode: pById.get(String(x.productId))?.itemCode ?? "—", qtyBefore: x.qtyBefore, counted: x.qtyAfter, difference: x.adjustmentQty, reason: x.reason, reference: x.reference ?? "", status: x.status, cost: costOf(pById.get(String(x.productId))) }));
     return { products, groups: groups.map((g) => ({ _id: g._id, name: g.name })), adjustments };
+  },
+});
+
+/**
+ * SLIM catalog for the Add / Modify Stock list, Quantity Adjustment, Group Maintenance and barcode printing - the same idea as the
+ * Selling Point's listForSelling. It returns ONLY what those screens draw (code, name, barcode, group, unit, price, cost, quantity, flags)
+ * plus the groups and units. It never reads invoices, invoice lines, receipts, adjustments or stock movements (stockRegisters does, for
+ * its earnings and movement tables), so it opens fast with thousands of products. The full record of ONE item is fetched with
+ * products.getById only when that item is opened for editing. `withProducts: false` returns just the groups and units.
+ */
+export const stockCatalog = query({
+  args: { withProducts: v.optional(v.boolean()) },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.view", "stock");
+    const withProducts = a.withProducts !== false;
+    const [productsRaw, groupsRaw, unitsRaw] = await Promise.all([
+      withProducts ? scopedRows(ctx, user, "products") : Promise.resolve([] as Doc<"products">[]), scopedRows(ctx, user, "productGroups"), scopedRows(ctx, user, "unitsOfMeasure"),
+    ]);
+    const groups = filterScoped(user, groupsRaw);
+    const units = filterScoped(user, unitsRaw);
+    const groupName = new Map(groups.map((g) => [String(g._id), g.name]));
+    const unitName = new Map(units.map((u) => [String(u._id), u.name]));
+    const hiddenByDefault = withProducts ? await ingredientOnlyIds(ctx, user.tenantId) : new Set<string>();
+    const products = filterScoped(user, productsRaw).map((p) => {
+      const menu = isMenuItem(p); // a menu item shows no quantity anywhere
+      return {
+        _id: p._id, itemCode: p.itemCode, name: p.name, barcode: p.barcode ?? "", partNumber: p.partNumber ?? "",
+        groupId: p.groupId, groupName: p.groupId ? groupName.get(String(p.groupId)) ?? "—" : "—", unitName: p.unitId ? unitName.get(String(p.unitId)) ?? "Unit" : "Unit",
+        sellingPrice: p.sellingPrice, cost: costOf(p), currentQty: menu ? 0 : p.currentQty,
+        isActive: p.isActive, isMenuItem: menu, onMenu: onSalesMenu(p, hiddenByDefault),
+      };
+    }).sort((x, y) => x.name.localeCompare(y.name));
+    return {
+      products,
+      groups: groups.map((g) => ({ _id: g._id, code: g.code, name: g.name, description: g.description ?? "", isActive: g.isActive })),
+      units: units.map((u) => ({ _id: u._id, code: u.code, name: u.name, isActive: u.isActive })),
+    };
+  },
+});
+
+/** The document a stock movement came from (invoice number, purchase, Selling Point bill ...), read once per document. */
+async function movementLabel(ctx: QueryCtx, m: Doc<"stockMovements">, cache: Map<string, string>) {
+  const key = `${m.referenceType}:${m.referenceId}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  let label = m.notes ?? "";
+  try {
+    if (m.referenceType === "invoice") { const id = ctx.db.normalizeId("invoices", m.referenceId ?? ""); const d = id ? await ctx.db.get("invoices", id) : null; label = d?.invoiceNo ?? label; }
+    else if (m.referenceType === "purchase") { const id = ctx.db.normalizeId("purchases", m.referenceId ?? ""); const d = id ? await ctx.db.get("purchases", id) : null; label = d?.invoiceNo ? `Purchase #${d.invoiceNo}` : d?.internalRef ?? label; }
+    else if (m.referenceType === "stockAdjustment") label = m.notes ?? "Adjustment";
+    else if (m.referenceType === "waiterOrder") { const id = ctx.db.normalizeId("waiterOrders", m.referenceId ?? ""); const d = id ? await ctx.db.get("waiterOrders", id) : null; label = d ? `Selling Point${d.tableNumber ? ` meza ${d.tableNumber}` : ""} - ${d.waiterName}` : label || "Selling Point"; }
+  } catch { /* keep fallback label */ }
+  cache.set(key, label);
+  return label;
+}
+
+/**
+ * Item History of ONE product. It reads only that product's own movements (by_product index), never the movements, invoices and
+ * earnings of the whole business as stockRegisters does, so it opens at once however big the business is.
+ */
+export const itemHistory = query({
+  args: { productId: v.id("products"), startDate: v.string(), endDate: v.string() },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.view", "stock");
+    const p = await ctx.db.get("products", a.productId);
+    if (!p || !canAccessRecord(user, p) || isMenuItem(p)) return null; // a menu item has no stock history
+    const unit = p.unitId ? await ctx.db.get("unitsOfMeasure", p.unitId) : null;
+    const all = filterScoped(user, await ctx.db.query("stockMovements").withIndex("by_product", (q) => q.eq("productId", a.productId)).collect())
+      .sort((x, y) => x.movementDate.localeCompare(y.movementDate) || x._creationTime - y._creationTime);
+    // Opening balance = stock now minus everything from the period start onwards (the same basis as stockRegisters).
+    const fromStart = all.filter((m) => m.movementDate >= a.startDate);
+    const before = round8(p.currentQty - fromStart.reduce((n, m) => n + m.qtyIn - m.qtyOut, 0));
+    const cache = new Map<string, string>();
+    const rows: Array<{ date: string; type: string; reference: string; qtyIn: number; qtyOut: number; balance: number }> = [];
+    let running = before;
+    for (const m of fromStart) {
+      running = round8(running + m.qtyIn - m.qtyOut);
+      if (m.movementDate > a.endDate) continue;
+      rows.push({ date: m.movementDate, type: m.movementType, reference: await movementLabel(ctx, m, cache), qtyIn: m.qtyIn, qtyOut: m.qtyOut, balance: running });
+    }
+    return { productId: p._id, name: p.name, itemCode: p.itemCode, unitName: unit?.name ?? "Unit", sellingPrice: p.sellingPrice, cost: costOf(p), currentQty: p.currentQty, qtyBefore: before, rows };
   },
 });
 

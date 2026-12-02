@@ -2,7 +2,7 @@ import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
-import { filterScoped, logAudit, requireActiveUser, requireManager, resolveWriteScope, scopedRows, requirePermission } from "./access";
+import { filterScoped, logAudit, requireActiveUser, requireManager, requireManagerOrPermission, resolveWriteScope, scopedRows, requirePermission } from "./access";
 import { getSystemAccount, methodAccount, postSystemJournal, roundMoney } from "./ledger";
 import { normaliseSplits } from "./paymentMethods";
 
@@ -77,7 +77,7 @@ export const receive = mutation({
     notes: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
-    const user = await requireManager(ctx, "accounts");
+    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const scope = await resolveWriteScope(ctx, user);
     return await postCapitalReceipt(ctx, user, scope, a);
   },

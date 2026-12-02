@@ -908,13 +908,21 @@ function invoiceHiddenReason(user: UserLike, inv: Doc<"invoices"> | null): strin
 const canSeeInvoice = (user: UserLike, inv: Doc<"invoices"> | null): inv is Doc<"invoices"> => !!inv && canAccessRecord(user, inv) && !(isOwnDataOnly(user) && inv.createdBy !== user._id);
 
 /**
+ * Invoice Finder is an audit tool. A staff-mode user ("own data only") who was given the sales reports (sales.reports.view) searches ALL
+ * the invoices of his business / department in the finder, not only the ones he wrote himself. Everywhere else staff mode still applies.
+ */
+async function finderViewer<U extends UserLike>(ctx: QueryCtx, user: U): Promise<U> {
+  return isOwnDataOnly(user) && (await roleHasPermission(ctx, user, "sales.reports.view")) ? { ...user, ownDataOnly: false } : user;
+}
+
+/**
  * Search by invoice number ("1", "00001" and "INV-00001" all find INV-00001) or, when it is not a number of this business, by customer name / code / phone.
  * Only invoices of the user's own business (and department, when one is chosen) are ever returned.
  */
 export const searchInvoices = query({
   args: { invoiceNo: v.string() },
   handler: async (ctx, a) => {
-    const user = await requirePermission(ctx, "sales.view", "sales");
+    const user = await finderViewer(ctx, await requirePermission(ctx, "sales.view", "sales"));
     if (!user.tenantId) return [];
     const tenantId = user.tenantId;
     const raw = a.invoiceNo.trim().replace(/^#/, "");
@@ -960,7 +968,7 @@ export const searchInvoices = query({
 export const invoiceSearchHint = query({
   args: { invoiceNo: v.string() },
   handler: async (ctx, a) => {
-    const user = await requirePermission(ctx, "sales.view", "sales");
+    const user = await finderViewer(ctx, await requirePermission(ctx, "sales.view", "sales"));
     if (!user.tenantId) return null;
     const tenantId = user.tenantId;
     const raw = a.invoiceNo.trim().replace(/^#/, "");
@@ -990,7 +998,7 @@ export const invoiceSearchHint = query({
 export const invoiceFull = query({
   args: { invoiceId: v.id("invoices") },
   handler: async (ctx, a) => {
-    const user = await requirePermission(ctx, "sales.view", "sales");
+    const user = await finderViewer(ctx, await requirePermission(ctx, "sales.view", "sales"));
     const invoice = await ctx.db.get("invoices", a.invoiceId);
     if (!canSeeInvoice(user, invoice)) return null;
     const rights = await invoiceRights(ctx, user);
