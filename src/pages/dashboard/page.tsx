@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { useNavigate } from "react-router-dom";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { AlertTriangle, Clock, DollarSign, Package, Plus, ShoppingCart, TrendingUp, Truck, Users, Receipt } from "lucide-react";
+import { AlertTriangle, Banknote, Clock, CreditCard, Landmark, Package, Plus, ShoppingCart, Smartphone, TrendingUp, Truck, Users, Receipt, Wallet } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import AdsCarousel from "@/components/ads-carousel.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -43,7 +43,6 @@ function BusinessDashboard() {
 
   const tiles = [
     { label: tr("Today's Sales"), value: metrics && money(metrics.todaySales), icon: TrendingUp, tone: "blue" as const },
-    { label: tr("Cash Received"), value: metrics && money(metrics.todayCash), icon: DollarSign, tone: "green" as const },
     { label: tr("Today's Purchases"), value: metrics && money(metrics.todayPurchaseTotal), icon: Truck, tone: "violet" as const },
     { label: tr("Oda za wahudumu zisizolipwa"), value: metrics && money(metrics.waiterOwing), icon: Receipt, tone: "amber" as const },
     { label: tr("Outstanding Receivables"), value: metrics && money(metrics.totalOutstandingCustomer), icon: ShoppingCart, tone: "amber" as const },
@@ -52,6 +51,14 @@ function BusinessDashboard() {
     { label: tr("Low Stock Items"), value: metrics && String(metrics.lowStockItems), icon: AlertTriangle, tone: "amber" as const },
     { label: tr("Out of Stock"), value: metrics && String(metrics.outOfStockItems), icon: Clock, tone: "rose" as const },
   ];
+  // One card per payment channel that actually received money today (cash, bank, mobile money, other). No payment on a channel = no card.
+  const CHANNEL_CARD = {
+    cash: { label: tr("Cash Received"), icon: Banknote, tone: "green" as const },
+    bank: { label: tr("Received via Bank"), icon: Landmark, tone: "blue" as const },
+    mobile: { label: tr("Received via Mobile Money"), icon: Smartphone, tone: "violet" as const },
+    other: { label: tr("Received via Other Methods"), icon: CreditCard, tone: "amber" as const },
+  };
+  const receivedChannels = metrics?.received?.channels ?? [];
   const quick = [
     { label: tr("New Invoice"), path: "/sales", module: "sales" },
     { label: tr("New Purchase"), path: "/purchasing", module: "purchasing" },
@@ -89,6 +96,21 @@ function BusinessDashboard() {
       </div>
 
       {preparing && <p className="rounded-xl border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">{tr("Inaandaa takwimu za biashara yako kwa mara ya kwanza… zitaonekana ndani ya sekunde chache.")}</p>}
+      {receivedChannels.length > 0 && (
+        <section aria-label={tr("Pesa zilizopokelewa leo")} className="space-y-2">
+          <div className="flex items-center gap-2 px-0.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{tr("Pesa zilizopokelewa leo")}</h3>
+            <span className="h-px flex-1 bg-border/70" />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+            {receivedChannels.length > 1 && <Stat label={tr("Total Received Today")} value={money(metrics?.received?.total ?? 0)} icon={Wallet} tone="blue" sub={tr("{0} njia", [receivedChannels.length])} />}
+            {receivedChannels.map((c) => {
+              const card = CHANNEL_CARD[c.channel];
+              return <Stat key={c.channel} label={card.label} value={money(c.amount)} icon={card.icon} tone={card.tone} sub={c.methods.length > 1 ? c.methods.map((m) => `${m.name}: ${money(m.amount)}`).join(" · ") : c.methods[0]?.name} />;
+            })}
+          </div>
+        </section>
+      )}
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         {tiles.map((t) => t.value === undefined || t.value === null
           ? <Skeleton key={t.label} className="h-[58px] rounded-2xl" />

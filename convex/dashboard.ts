@@ -63,6 +63,65 @@ async function liveDailyFigures(ctx: QueryCtx, user: UserLike, from: string, to:
 }
 
 /**
+ * Money RECEIVED on one day, split by payment channel (cash / bank / mobile / other) and by the business's own payment methods
+ * (e.g. "M-Pesa 5551234", "CRDB"). Same sources and rules as Cash Received: customer payments (voided ones are not money) plus what the
+ * cashier received from waiters. Channels with nothing received are simply absent, so the dashboard shows a card only for a channel that received money.
+ */
+type Channel = "cash" | "bank" | "mobile" | "other";
+const channelOfMethodKind = (kind?: string): Channel => kind === "cash" ? "cash" : kind === "bank" ? "bank" : kind === "mobile" ? "mobile" : "other";
+/** Old payments carry only a typed name (e.g. "cash", "M-Pesa", "CRDB bank"); guess the channel from it. */
+function channelOfName(name: string): Channel {
+  const n = name.toLowerCase();
+  if (/cash|taslimu|pesa taslimu/.test(n)) return "cash";
+  if (/bank|benki|crdb|nmb|nbc|equity|stanbic|absa|exim|kcb|dtb|azania|tpb/.test(n)) return "bank";
+  if (/mobile|lipa|pesa|m-?pesa|mpesa|tigo|mix|airtel|halo|vodacom|selcom|azam/.test(n)) return "mobile";
+  return "other";
+}
+export type ReceivedBreakdown = {
+  total: number;
+  channels: Array<{ channel: Channel; amount: number; methods: Array<{ name: string; amount: number }> }>;
+};
+async function liveReceivedByChannel(ctx: QueryCtx, user: UserLike, date: string): Promise<ReceivedBreakdown> {
+  const tenantId = user.tenantId;
+  if (!tenantId) return { total: 0, channels: [] };
+  const inScope = (row: { branchId?: Id<"branches"> }) =>
+    user.branchId ? row.branchId === user.branchId :
+      user.departmentsActive === true && user.allDepartments !== true ? row.branchId === undefined : true;
+  const [payments, collections, methods] = await Promise.all([
+    ctx.db.query("customerPayments").withIndex("by_tenant_date", q => q.eq("tenantId", tenantId).eq("paymentDate", date)).collect(),
+    ctx.db.query("waiterCollections").withIndex("by_tenant_date", q => q.eq("tenantId", tenantId).eq("date", date)).collect(),
+    ctx.db.query("paymentMethods").withIndex("by_scope", q => q.eq("tenantId", tenantId)).collect(),
+  ]);
+  const byId = new Map(methods.map(m => [String(m._id), m]));
+  const byName = new Map(methods.map(m => [m.name.trim().toLowerCase(), m]));
+  const acc = new Map<Channel, Map<string, number>>();
+  const add = (methodId: Id<"paymentMethods"> | undefined, typedName: string | undefined, amount: number) => {
+    if (!(amount > 0)) return;
+    const typed = (typedName ?? "").trim();
+    const m = (methodId ? byId.get(String(methodId)) : undefined) ?? (typed ? byName.get(typed.toLowerCase()) : undefined);
+    const channel: Channel = m ? channelOfMethodKind(m.kind) : channelOfName(typed);
+    const name = m?.name ?? (typed || (channel === "cash" ? "Cash" : "—"));
+    const inner = acc.get(channel) ?? new Map<string, number>();
+    inner.set(name, (inner.get(name) ?? 0) + amount);
+    acc.set(channel, inner);
+  };
+  for (const p of payments) if (!p.voided && inScope(p)) add(p.paymentMethodId, p.paymentMethod, p.amount);
+  for (const c of collections) if (inScope(c)) {
+    const splitTotal = c.splits.reduce((s, x) => s + x.amount, 0);
+    for (const sp of c.splits) add(sp.methodId, sp.method, sp.amount);
+    // Old receipts without a method split were always taken in cash.
+    if (c.splits.length === 0) add(undefined, "cash", c.total);
+    else if (c.total - splitTotal > 0.005) add(undefined, "cash", c.total - splitTotal);
+  }
+  const order: Channel[] = ["cash", "bank", "mobile", "other"];
+  const channels = order.filter(ch => acc.has(ch)).map(ch => {
+    const ms = [...acc.get(ch)!.entries()].map(([name, amount]) => ({ name, amount: round2(amount) })).filter(x => x.amount > 0).sort((x, y) => y.amount - x.amount);
+    return { channel: ch, amount: round2(ms.reduce((s, x) => s + x.amount, 0)), methods: ms };
+  }).filter(c => c.amount > 0);
+  return { total: round2(channels.reduce((s, c) => s + c.amount, 0)), channels };
+}
+
+/**
  * The business dashboard shows purchases, supplier debt, stock value and totals of everybody, so it is for managers and for people who hold a
  * report permission (e.g. the Accountant). Everyone else (waiter, waitress, cashier ...) gets the personal dashboard with their own sales only.
  */
@@ -81,12 +140,13 @@ export const getMetrics = query({
   handler: async (ctx, args) => {
     const user = await requireActiveUser(ctx, "dashboard");
     await forbidPersonalOnly(ctx, user);
-    const empty = { ready: false, todaySales: 0, todayCash: 0, todayPurchaseTotal: 0, totalOutstandingCustomer: 0, totalOutstandingSupplier: 0, lowStockItems: 0, outOfStockItems: 0, inventoryValue: 0, waiterOwing: 0, waiterOwingOrders: 0, recentInvoices: [] as Doc<"invoices">[], recentPurchases: [] as Doc<"purchases">[], totalProducts: 0 };
+    const empty = { ready: false, received: { total: 0, channels: [] } as ReceivedBreakdown, todaySales: 0, todayCash: 0, todayPurchaseTotal: 0, totalOutstandingCustomer: 0, totalOutstandingSupplier: 0, lowStockItems: 0, outOfStockItems: 0, inventoryValue: 0, waiterOwing: 0, waiterOwingOrders: 0, recentInvoices: [] as Doc<"invoices">[], recentPurchases: [] as Doc<"purchases">[], totalProducts: 0 };
     const tenantId = user.tenantId;
     if (!tenantId) return empty;
 
     const totals = await scopedStats(ctx, user);
     const days = await liveDailyFigures(ctx, user, args.date, args.date);
+    const received = await liveReceivedByChannel(ctx, user, args.date);
 
     const recentInvoices = user.branchId
       ? await ctx.db.query("invoices").withIndex("by_scope", (q) => q.eq("tenantId", tenantId).eq("branchId", user.branchId)).order("desc").take(25)
@@ -107,6 +167,7 @@ export const getMetrics = query({
       ready: totals.length > 0,
       todaySales: sum(days, "sales"),
       todayCash: sum(days, "collected"),
+      received,
       todayPurchaseTotal: sum(days, "purchases"),
       totalOutstandingCustomer: sum(totals, "receivable"),
       totalOutstandingSupplier: sum(totals, "payable"),
