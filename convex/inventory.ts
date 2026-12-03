@@ -224,7 +224,7 @@ export const stockRegisters = query({
         _id: p._id, itemCode: p.itemCode, partNumber: p.partNumber ?? "", name: p.name, description: p.description ?? "", barcode: p.barcode ?? "",
         groupId: p.groupId, groupName: p.groupId ? groupName.get(String(p.groupId)) ?? "—" : "—", unitId: p.unitId, unitName: p.unitId ? unitName.get(String(p.unitId)) ?? "Unit" : "Unit",
         openingQty: p.openingQty, currentQty: p.currentQty, sellingPrice: p.sellingPrice, cost, lastPurchaseCost: p.lastPurchaseCost ?? 0, lastPurchaseDate: p.lastPurchaseDate ?? "",
-        stockValue: round2(p.currentQty * cost), retailValue: round2(p.currentQty * p.sellingPrice),
+        stockValue: round2(Math.max(0, p.currentQty) * cost), retailValue: round2(Math.max(0, p.currentQty) * p.sellingPrice), // minus stock is worth 0, never a negative value
         reorderLevel: p.reorderLevel ?? null, minStockLevel: p.minStockLevel ?? null, isActive: p.isActive,
         trackExpiry: !!p.trackExpiry, trackSerialNumbers: !!p.trackSerialNumbers, trackBatchNumbers: !!p.trackBatchNumbers, onMenu: onSalesMenu(p, hiddenByDefault), isMenuItem: false,
         qtyBefore: round8(g.before), qtyIn: round8(g.inQty), qtyOut: round8(g.outQty), qtyEnd: round8(g.before + g.inQty - g.outQty),

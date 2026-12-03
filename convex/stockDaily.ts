@@ -58,7 +58,7 @@ export const closingStock = query({
         productId: p._id, code: p.itemCode, name: p.name, groupName: p.groupId ? groupName.get(String(p.groupId)) ?? "—" : "—",
         opening: round8(g.opening), purchases: round8(g.purchases), returns: round8(g.returns), adjust: round8(g.adjust),
         production: round8(g.production), transfer: round8(g.transfer), other: round8(g.other), sold: round8(g.sold),
-        closing, cost, value: round2(closing * cost),
+        closing, cost, value: round2(Math.max(0, closing) * cost),
       };
     }).filter((r) => [r.opening, r.purchases, r.returns, r.adjust, r.production, r.transfer, r.other, r.sold, r.closing].some((x) => Math.abs(x) > 1e-8))
       .sort((x, y) => x.name.localeCompare(y.name));
