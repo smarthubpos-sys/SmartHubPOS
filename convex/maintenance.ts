@@ -1223,7 +1223,7 @@ export const CLEAR_CATEGORIES: Record<string, ClearCategory> = {
     steps: [
       { table: "stockMovements" }, { table: "stockAdjustments" },
       { table: "warehouseMovements", index: "by_tenant_date" }, { table: "stockTransferLines", index: "by_tenant" }, { table: "stockTransfers", index: "by_tenant" }, { table: "warehouseStock", index: "by_tenant" },
-      { table: "journalEntries", journalSources: ["stock_adjustment", "opening_stock"] },
+      { table: "journalEntries", journalSources: ["stock_adjustment", "opening_stock", "cost_fix"] },
       { table: "products", resetStock: true },
       { table: "reportRuns", index: "by_tenant" },
     ], rebuildStats: true,

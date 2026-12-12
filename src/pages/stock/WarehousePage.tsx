@@ -80,7 +80,7 @@ export default function WarehousePage() {
       </form>
     </Panel>
     <Panel title={tr("Thamani ya stock na hasara")}>
-      <p className="text-sm">{tr("Thamani ya stock yote (gharama ya wastani)")}: <b>{(valuation?.total ?? 0).toLocaleString()}</b> · {tr("Hasara (upungufu, vilivyoharibika, wastage)")}: <b>{(lossReport?.totalValue ?? 0).toLocaleString()}</b></p>
+      <p className="text-sm">{tr("Thamani ya stock yote (gharama ya mwisho)")}: <b>{(valuation?.total ?? 0).toLocaleString()}</b> · {tr("Hasara (upungufu, vilivyoharibika, wastage)")}: <b>{(lossReport?.totalValue ?? 0).toLocaleString()}</b></p>
     </Panel>
     <Panel title={tr("Ledger ya movement (za karibuni)")}>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{[tr("Tarehe"),tr("Aina"),tr("Ingia"),tr("Toka"),tr("Baki"),tr("Sababu")].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{(ledger?.rows??[]).map(m=><tr className="border-t" key={m._id}><td className="p-2">{new Date(m.createdAt).toLocaleString()}</td><td className="p-2">{m.movementType}</td><td className="p-2">{m.quantityIn}</td><td className="p-2">{m.quantityOut}{m.quantityLost ? ` (+${m.quantityLost} lost)` : ""}</td><td className="p-2">{m.balance}</td><td className="p-2">{m.reason ?? m.notes ?? ""}</td></tr>)}</tbody></table></div>

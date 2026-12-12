@@ -1,4 +1,5 @@
 import { surfaceError } from "./surfaceError";
+import { lastCostOf } from "./costing";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { v, type Infer, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -145,7 +146,7 @@ export const createInvoice = mutation({
       if (!product || !productAllowed) throw new ConvexError("Bidhaa haipatikani kwenye branch hii.");
       if (!allowNegativeStock && product.currentQty + 1e-8 < (requested.get(String(line.productId)) ?? line.qty)) throw new ConvexError(`Stock haitoshi kwa ${product.name}. Iliyopo: ${product.currentQty}, unayouza: ${requested.get(String(line.productId))}`);
       assertFinite(line.discount, "Discount"); const discount = money(line.discount ?? 0); const gross = money(line.qty * line.unitPrice); if (discount < 0 || discount > gross) throw new ConvexError("Discount si sahihi.");
-      const lineTotal = money(gross - discount); subtotal += lineTotal; prepared.push({ productId: line.productId, qty: line.qty, unitPrice: line.unitPrice, discount, lineTotal, cost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0 });
+      const lineTotal = money(gross - discount); subtotal += lineTotal; prepared.push({ productId: line.productId, qty: line.qty, unitPrice: line.unitPrice, discount, lineTotal, cost: lastCostOf(product) });
     }
     subtotal = money(subtotal); const discount = money(args.discount ?? 0); if (discount < 0 || discount > subtotal) throw new ConvexError("Discount ya invoice si sahihi.");
     const taxable = money(subtotal - discount); const taxRate = args.taxRate ?? 0; if (taxRate < 0 || taxRate > 100) throw new ConvexError("Tax rate lazima iwe kati ya 0 na 100.");
@@ -802,7 +803,7 @@ async function buildSalesRegister(ctx: QueryCtx, user: Doc<"users">, a: Register
           let mq = 0, mc = 0;
           for (const m of moves) if (m.productId === l.productId) { mq += m.qtyOut - m.qtyIn; mc += (m.qtyOut - m.qtyIn) * (m.unitCost ?? 0); }
           const p = await getProduct(l.productId);
-          const unitCost = mq > 1e-8 ? mc / mq : (p?.weightedAvgCost ?? p?.lastPurchaseCost ?? 0);
+          const unitCost = mq > 1e-8 ? mc / mq : lastCostOf(p);
           const group = await getGroup(p?.groupId); const unit = await getUnit(p?.unitId); const supplier = await getSupplier(p?.lastSupplierId);
           const net = money(l.lineTotal); const cost = money(l.qty * unitCost);
           lines.push({ invoiceId: o._id as unknown as Id<"invoices">, invoiceNo: no, date: day, clientId: SP_CLIENT, clientName: who, staff: o.waiterName, staffCode: (await staffOf(o.waiterId)).code, source: "Selling Point", productId: l.productId, itemCode: p?.itemCode ?? "—", productName: p?.name ?? l.productName, groupName: p?.groupId ? group?.name ?? "—" : "—", unit: p?.unitId ? unit?.name ?? "Unit" : "Unit", supplierName: p?.lastSupplierId ? supplier?.name ?? "—" : "—", qty: l.qty, unitPrice: l.unitPrice, discount: 0, net, cost, profit: money(net - cost) });
@@ -1145,7 +1146,7 @@ export const editInvoice = mutation({
         assertFinite(line.discount, "Discount"); const lineDiscount = money(line.discount ?? 0); const gross = money(line.qty * line.unitPrice);
         if (lineDiscount < 0 || lineDiscount > gross) throw new ConvexError("Discount si sahihi.");
         const lineTotal = money(gross - lineDiscount); subtotal += lineTotal;
-        prepared.push({ productId: line.productId, qty: line.qty, unitPrice: line.unitPrice, discount: lineDiscount, lineTotal, cost: oldCost.get(String(line.productId)) ?? product.weightedAvgCost ?? product.lastPurchaseCost ?? 0 });
+        prepared.push({ productId: line.productId, qty: line.qty, unitPrice: line.unitPrice, discount: lineDiscount, lineTotal, cost: oldCost.get(String(line.productId)) ?? lastCostOf(product) });
       }
       subtotal = money(subtotal);
       const discount = money(a.discount ?? invoice.discount); if (discount < 0 || discount > subtotal) throw new ConvexError("Discount ya invoice si sahihi.");

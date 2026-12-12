@@ -1,4 +1,5 @@
 import { chosenUnitPrice, sellingPointPriceChangeEnabledFor } from "./sellingPointPriceSwitch";
+import { lastCostOf } from "./costing";
 import { requireCustomerBillsEnabled } from "./customerBillsSwitch.ts";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { orderHasPayment, reverseOrderPayments } from "./waiterRefund";
@@ -69,7 +70,7 @@ export async function deductStockOnce(
       qtyIn: 0,
       qtyOut: qty,
       runningBalance: balance,
-      unitCost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0,
+      unitCost: lastCostOf(product),
       createdBy: user._id,
     });
     if (product.trackExpiry || product.trackBatchNumbers) {
@@ -116,6 +117,34 @@ async function deleteWaiterOrderForever(ctx: MutationCtx, order: Doc<"waiterOrde
   for (const alloc of await ctx.db.query("stockLotAllocations").withIndex("by_waiter_order", q => q.eq("waiterOrderId", order._id)).collect()) await ctx.db.delete("stockLotAllocations", alloc._id);
   for (const m of await ctx.db.query("stockMovements").withIndex("by_reference", q => q.eq("referenceType", "waiterOrder").eq("referenceId", String(order._id))).collect()) await ctx.db.delete("stockMovements", m._id);
   await ctx.db.delete("waiterOrders", order._id);
+}
+
+/**
+ * Takes back an order that sold the shortage of a stock take (used when that stock take is edited): the stock goes back, and the order,
+ * its stock history and lot allocations are removed. Refused once the cashier has received money for it or its debt was moved to a customer.
+ */
+export async function removeStockTakeOrder(ctx: MutationCtx, user: Doc<"users">, order: Doc<"waiterOrders">): Promise<void> {
+  if (order.assignedInvoiceId || orderHasPayment(order)) {
+    throw new ConvexError(`Upungufu uliouzwa kwa ${order.waiterName} (${order.invoiceNo ?? "oda"}) umeshapokelewa au umehamishiwa kwa mteja, kwa hiyo stock take hii haiwezi kuhaririwa. Rudisha malipo (Invoice Finder) kwanza, kisha uhariri.`);
+  }
+  const orderScope = { tenantId: order.tenantId, branchId: order.branchId };
+  const now = new Date().toISOString();
+  if (order.stockDeducted) {
+    const restore = new Map<string, number>();
+    for (const line of order.lines) restore.set(String(line.productId), (restore.get(String(line.productId)) ?? 0) + line.qty);
+    for (const [productId, qty] of restore) {
+      const product = await ctx.db.get("products", productId as Id<"products">);
+      if (!product || product.tenantId !== order.tenantId) throw new ConvexError("Bidhaa ya upungufu haipatikani; stock haijabadilishwa.");
+      const balance = isMenuItem(product) ? 0 : product.currentQty + qty;
+      await ctx.db.patch("products", product._id, { currentQty: balance });
+      await ctx.db.insert("stockMovements", {
+        ...orderScope, movementDate: now.slice(0, 10), productId: product._id, movementType: "waiter_order_cancel", referenceId: String(order._id),
+        referenceType: "waiterOrder", qtyIn: qty, qtyOut: 0, runningBalance: balance, unitCost: lastCostOf(product), createdBy: user._id,
+      });
+    }
+    await restoreWaiterLotAllocations(ctx, order._id);
+  }
+  await deleteWaiterOrderForever(ctx, order);
 }
 
 /**
@@ -412,7 +441,7 @@ export const cancel = mutation({
           qtyIn: line.qty,
           qtyOut: 0,
           runningBalance: balance,
-          unitCost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0,
+          unitCost: lastCostOf(product),
           createdBy: user._id,
         });
       }
@@ -648,7 +677,7 @@ export const editBillFromFinder = mutation({
             ...orderScope, movementDate: now.slice(0, 10), productId: product._id,
             movementType: "waiter_order_edit_return", referenceId: String(order._id),
             referenceType: "waiterOrder", qtyIn: qty, qtyOut: 0, runningBalance: balance,
-            unitCost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0, createdBy: user._id,
+            unitCost: lastCostOf(product), createdBy: user._id,
           });
         }
       }
@@ -714,7 +743,7 @@ export const cancelBillFromFinder = mutation({
             ...orderScope, movementDate: now.slice(0, 10), productId: product._id,
             movementType: "waiter_order_cancel", referenceId: String(order._id),
             referenceType: "waiterOrder", qtyIn: qty, qtyOut: 0, runningBalance: balance,
-            unitCost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0, createdBy: user._id,
+            unitCost: lastCostOf(product), createdBy: user._id,
           });
         }
       }

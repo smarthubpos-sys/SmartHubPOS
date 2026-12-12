@@ -324,7 +324,7 @@ const codeFrom = (name: string, taken: Set<string>, prefix: string) => {
 };
 
 export const importBatch = mutation({
-  args: { rows: v.array(importRow), dryRun: v.boolean(), updateExisting: v.boolean() },
+  args: { rows: v.array(importRow), dryRun: v.boolean(), updateExisting: v.boolean(), updateCosts: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const user = await requireManagerOrPermission(ctx, "stock.manage");
     if (args.updateExisting && !(await roleHasPermission(ctx, user, "stock.adjust"))) throw new ConvexError("Kuboresha bidhaa zilizopo kunahitaji ruhusa ya kubadili / kufuta stock (inatolewa na Super Admin). Ingiza bidhaa mpya tu.");
@@ -351,6 +351,8 @@ export const importBatch = mutation({
     const seenBarcodes = new Set<string>();
     const results: { row: number; status: "new" | "update" | "error"; itemCode?: string; message?: string }[] = [];
     let openingValue = 0;
+    let costFixValue = 0; // change in the value of the stock on hand caused by corrected costs (goes to the ledger once)
+    let costsFixed = 0;
     let created = 0, updated = 0;
     const priceChanged: Id<"products">[] = [];
 
@@ -390,7 +392,12 @@ export const importBatch = mutation({
 
       if (existing) {
         if (!args.updateExisting) { fail("Bidhaa tayari ipo (kuboresha zilizopo kumezimwa)."); continue; }
-        const warn = r.quantity ? "Imepo: bei na taarifa zimeboreshwa; idadi haikuguswa (tumia Manunuzi au Marekebisho ya Kiasi)." : undefined;
+        const warnQty = r.quantity ? "Imepo: bei na taarifa zimeboreshwa; idadi haikuguswa (tumia Manunuzi au Marekebisho ya Kiasi)." : undefined;
+        // CORRECT A WRONG BUYING PRICE of an item that already exists: only the cost is changed (quantity, sales and history stay).
+        const oldCost = existing.weightedAvgCost ?? existing.lastPurchaseCost ?? 0;
+        const costChange = args.updateCosts === true && r.buyingPrice !== undefined && Math.abs(r.buyingPrice - oldCost) > 1e-9;
+        const costNote = costChange ? `Gharama ya bidhaa: ${oldCost} -> ${r.buyingPrice}.` : undefined;
+        const warn = [warnQty, costNote].filter(Boolean).join(" ") || undefined;
         results.push({ row: i, status: "update", itemCode: existing.itemCode, message: warn });
         updated++;
         if (!args.dryRun) {
@@ -402,6 +409,12 @@ export const importBatch = mutation({
           if (unitId) patch.unitId = unitId;
           if (Object.keys(patch).length) await ctx.db.patch("products", existing._id, patch);
           if (patch.sellingPrice !== undefined && patch.sellingPrice !== existing.sellingPrice) priceChanged.push(existing._id);
+          if (costChange && r.buyingPrice !== undefined) {
+            await ctx.db.patch("products", existing._id, { weightedAvgCost: r.buyingPrice, lastPurchaseCost: r.buyingPrice > 0 ? r.buyingPrice : undefined });
+            costFixValue += Math.max(0, existing.currentQty ?? 0) * (r.buyingPrice - oldCost); // minus stock is not an asset, so it adds nothing to the ledger
+            costsFixed++;
+            await ctx.db.insert("auditLogs", { tenantId: user.tenantId, userId: user._id, userName: user.name ?? user.email ?? "user", action: "fix_product_cost", module: "inventory", referenceId: String(existing._id), referenceType: "product", details: `${name}: cost ${oldCost} -> ${r.buyingPrice} (Excel)`, timestamp: new Date().toISOString(), result: "success" });
+          }
         }
         continue;
       }
@@ -434,9 +447,17 @@ export const importBatch = mutation({
       const ref = `IMPORT-${Date.now()}`;
       await postSystemJournal(ctx, { scope, userId: user._id, date: today, reference: ref, description: "Opening stock (Excel import)", sourceType: "opening_stock", sourceId: ref, lines: [{ accountId: inventory, debit: openingValue, credit: 0, description: "Imported opening stock" }, { accountId: equity, debit: 0, credit: openingValue, description: "Opening balance equity" }] });
     }
+    if (!args.dryRun && Math.abs(roundMoney(costFixValue)) > 0) {
+      // Keep the ledger's Inventory in step with the corrected costs of the stock on hand (against Opening balance equity). It is an asset / equity move: no profit or loss.
+      const inventory = await getSystemAccount(ctx, scope, "1200", "Inventory", "asset");
+      const equity = await getSystemAccount(ctx, scope, "3000", "Opening balance equity", "equity");
+      const amount = roundMoney(Math.abs(costFixValue)); const up = costFixValue > 0;
+      const ref = `COSTFIX-${Date.now()}`;
+      await postSystemJournal(ctx, { scope, userId: user._id, date: today, reference: ref, description: "Cost correction (Excel)", sourceType: "cost_fix", sourceId: ref, lines: [{ accountId: inventory, debit: up ? amount : 0, credit: up ? 0 : amount, description: "Stock value after corrected costs" }, { accountId: equity, debit: up ? 0 : amount, credit: up ? amount : 0, description: "Opening balance equity" }] });
+    }
     if (!args.dryRun) {
       await ctx.db.insert("auditLogs", { tenantId: user.tenantId, userId: user._id, userName: user.name ?? user.email ?? "user", action: "import_products_excel", module: "inventory", details: `new ${created}, updated ${updated}, errors ${results.filter((x) => x.status === "error").length}`, timestamp: new Date().toISOString(), result: "success" });
     }
-    return { results, created, updated, errors: results.filter((x) => x.status === "error").length };
+    return { results, created, updated, costsFixed, errors: results.filter((x) => x.status === "error").length };
   },
 });

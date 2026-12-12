@@ -1,4 +1,5 @@
 import { internalMutation, mutation } from "./_generated/server";
+import { lastCostOf } from "./costing";
 import type { MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -251,7 +252,7 @@ export const rebuild = internalMutation({
       for (const p of page.page) {
         if (p.isStockItem === false) continue; // menu items carry no stock
         const s = (acc.stock[bkey(p.branchId)] ??= { n: 0, low: 0, out: 0, value: 0 });
-        s.value = round2(s.value + (p.weightedAvgCost ?? p.lastPurchaseCost ?? 0) * Math.max(0, p.currentQty)); // stock that went minus (selling without stock control) is not an asset: it must not reduce the Inventory Value
+        s.value = round2(s.value + lastCostOf(p) * Math.max(0, p.currentQty)); // stock that went minus (selling without stock control) is not an asset: it must not reduce the Inventory Value
         if (!p.isActive) continue;
         s.n += 1;
         if (p.currentQty <= 0) s.out += 1;

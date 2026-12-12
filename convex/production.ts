@@ -1,4 +1,5 @@
 import { mutation, query, type MutationCtx } from "./_generated/server";
+import { lastCostOf } from "./costing";
 import { v, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { applyRecipePrice, recipeUnitPrices } from "./recipePricing";
@@ -24,7 +25,7 @@ export const listRecipes = query({
       const output = await ctx.db.get("products", r.outputProductId);
       const ingredients = await Promise.all(r.ingredients.map(async line => {
         const product = await ctx.db.get("products", line.productId);
-        return { ...line, productName: product?.name ?? "Bidhaa haipo", unitCost: product?.weightedAvgCost ?? product?.lastPurchaseCost ?? 0, sellingPrice: product?.sellingPrice ?? 0, currentQty: product?.currentQty ?? 0 };
+        return { ...line, productName: product?.name ?? "Bidhaa haipo", unitCost: lastCostOf(product), sellingPrice: product?.sellingPrice ?? 0, currentQty: product?.currentQty ?? 0 };
       }));
       const unit = await recipeUnitPrices(ctx, r);
       return { ...r, outputName: output?.name ?? "Bidhaa haipo", outputSellingPrice: output?.sellingPrice ?? 0, computedPrice: unit.price, computedCost: unit.cost, ingredients };
@@ -125,7 +126,7 @@ export const produceBatch = mutation({
       const qty = line.qty * factor;
       if (!product || !belongsToScope(product, scope)) throw new ConvexError("Malighafi haipatikani kwenye department hii.");
       if (product.currentQty + 1e-8 < qty) throw new ConvexError(`Stock haitoshi kwa ${product.name}. Iliyopo: ${product.currentQty}, inahitajika: ${qty}.`);
-      const unitCost = product.weightedAvgCost ?? product.lastPurchaseCost ?? 0;
+      const unitCost = lastCostOf(product);
       consumed.push({ product, qty, unitCost });
       totalCost += qty * unitCost;
     }

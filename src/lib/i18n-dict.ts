@@ -2942,9 +2942,9 @@ export const DICT: Record<string, { sw: string; en: string }> = {
   "sw": "Stock iliyopo sasa:",
   "en": "Current stock:"
  },
- "· Cost wastani:": {
-  "sw": "· Cost wastani:",
-  "en": "· Average cost:"
+ "· Last Cost:": {
+  "sw": "· Last Cost:",
+  "en": "· Last cost:"
  },
  "Idadi haibadilishwi hapa. Ongeza stock kupitia Purchase, na rekebisha idadi kupitia Quantity Adjustment ili kila badiliko lirekodiwe kwenye ripoti.": {
   "sw": "Idadi haibadilishwi hapa. Ongeza stock kupitia Purchase, na rekebisha idadi kupitia Quantity Adjustment ili kila badiliko lirekodiwe kwenye ripoti.",

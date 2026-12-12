@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import { lastCostOf } from "./costing";
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { filterScoped, requirePermission, scopedRows } from "./access";
@@ -6,7 +7,7 @@ import { assertDate } from "./ledger";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round8 = (n: number) => Math.round((n + Number.EPSILON) * 1e8) / 1e8;
-const costOf = (p: Pick<Doc<"products">, "weightedAvgCost" | "lastPurchaseCost">) => p.weightedAvgCost ?? p.lastPurchaseCost ?? 0;
+const costOf = (p: Pick<Doc<"products">, "weightedAvgCost" | "lastPurchaseCost">) => lastCostOf(p);
 
 type Bucket = "purchases" | "returns" | "adjust" | "production" | "transfer" | "sold" | "other";
 /** Which column of the daily stock report a stock movement belongs to. */

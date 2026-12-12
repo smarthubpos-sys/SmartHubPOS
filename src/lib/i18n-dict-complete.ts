@@ -299,7 +299,7 @@ export const COMPLETE_DICT: Record<string, { sw: string; en: string }> = {
   "Wastage imerekodiwa.": { sw: "Wastage imerekodiwa.", en: "Wastage was recorded." },
   "Rekodi": { sw: "Rekodi", en: "Record" },
   "Thamani ya stock na hasara": { sw: "Thamani ya stock na hasara", en: "Stock value and losses" },
-  "Thamani ya stock yote (gharama ya wastani)": { sw: "Thamani ya stock yote (gharama ya wastani)", en: "Value of all stock (average cost)" },
+  "Thamani ya stock yote (gharama ya mwisho)": { sw: "Thamani ya stock yote (gharama ya mwisho)", en: "Value of all stock (last cost)" },
   "Hasara (upungufu, vilivyoharibika, wastage)": { sw: "Hasara (upungufu, vilivyoharibika, wastage)", en: "Losses (shortages, damaged items, wastage)" },
   "Ledger ya movement (za karibuni)": { sw: "Ledger ya movement (za karibuni)", en: "Movement ledger (recent)" },
   "Toka": { sw: "Toka", en: "Out" },

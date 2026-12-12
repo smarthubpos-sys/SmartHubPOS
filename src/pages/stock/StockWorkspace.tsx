@@ -189,7 +189,7 @@ function ProductForm({ catalog, row, product, nextCode, onBack }: { catalog: Cat
         ) : editingId ? (
           <>
           <div className="rounded-md border bg-muted/30 p-3 text-sm md:col-span-2">
-            {tr("Stock iliyopo sasa:")} <b>{fmt(row?.currentQty ?? 0, 4)} {row?.unitName}</b>  {tr("· Cost wastani:")} <b>{fmt(row?.cost ?? 0)}</b>.
+            {tr("Stock iliyopo sasa:")} <b>{fmt(row?.currentQty ?? 0, 4)} {row?.unitName}</b>  {tr("· Last Cost:")} <b>{fmt(row?.cost ?? 0)}</b>.
             <div className="mt-1 text-xs text-muted-foreground">{tr("Idadi haibadilishwi hapa. Ongeza stock kupitia Purchase, na rekebisha idadi kupitia Quantity Adjustment ili kila badiliko lirekodiwe kwenye ripoti.")}</div>
           </div>
           {field(tr("Last Cost (gharama ya mwisho kwa kipande)"), "lastCost", "number", tr("Ukiiweka, inahifadhiwa kama gharama ya mwisho ya ununuzi. Kama bidhaa haina cost bado, pia inatumika kuhesabu thamani ya stock na faida ya mauzo yajayo; mauzo yaliyopita hayabadiliki."))}

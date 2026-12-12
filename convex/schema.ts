@@ -1018,6 +1018,7 @@ export default defineSchema({
     waiterId: v.id("users"),
     waiterName: v.string(),
     status: v.string(), // placed | pending (sent to cashier) | accepted (cashier printed/handled) | printed (waiter printed)
+    stockTakeRef: v.optional(v.string()), // set when this order sells the shortage of a stock take (the stock-take number, e.g. ST-20261212-AB12)
     stockDeducted: v.optional(v.boolean()),
     stockDeductedAt: v.optional(v.string()),
     clientKey: v.optional(v.string()),
@@ -1064,7 +1065,8 @@ export default defineSchema({
     .index("by_tenant_closed", ["tenantId", "closedAt"]) // debts of closed days: the Staff Sales debts card reads only these, not every bill
     .index("by_created", ["createdAt"])
     .index("by_tenant_created", ["tenantId", "createdAt"])
-    .index("by_closed_report", ["closedReportId"]),
+    .index("by_closed_report", ["closedReportId"])
+    .index("by_tenant_take", ["tenantId", "stockTakeRef"]), // orders made by selling a stock-take shortage: found by the stock-take number when a take is edited
 
   // Money a cashier received from a waiter for sent / printed Selling Point orders. Orders are kept; they are only marked settled.
   waiterCollections: defineTable({

@@ -1,4 +1,5 @@
 import type { Doc, Id } from "./_generated/dataModel";
+import { lastCostOf } from "./costing";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
 /**
@@ -14,7 +15,7 @@ export async function recipeUnitPrices(ctx: QueryCtx, recipe: Pick<Doc<"producti
     const p = await ctx.db.get("products", line.productId);
     if (!p) continue;
     price += line.qty * (p.sellingPrice ?? 0);
-    cost += line.qty * (p.weightedAvgCost ?? p.lastPurchaseCost ?? 0);
+    cost += line.qty * lastCostOf(p);
   }
   const yieldQty = recipe.outputQty > 0 ? recipe.outputQty : 1;
   return { price: round2(price / yieldQty), cost: round2(cost / yieldQty) };

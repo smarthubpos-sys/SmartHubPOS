@@ -1,4 +1,5 @@
 import { ConvexError } from "convex/values";
+import { lastCostOf } from "./costing";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
@@ -52,7 +53,7 @@ async function plan(ctx: QueryCtx, scope: Scope, recipe: Doc<"productionRecipes"
       throw new ConvexError(`Hakuna stock ya kutosha ya ${product.name} kwa ${outputName}. Iliyopo: ${round(product.currentQty - already)}, inahitajika: ${qty}`);
     }
     taken.set(String(product._id), already + qty);
-    lines.push({ product, qty, unitCost: product.weightedAvgCost ?? product.lastPurchaseCost ?? 0 });
+    lines.push({ product, qty, unitCost: lastCostOf(product) });
   }
   return lines;
 }

@@ -25,6 +25,8 @@ export default function StockImport() {
   const { canAdjust } = useStockRights();
   const [wantUpdate, setUpdateExisting] = useState(true);
   const updateExisting = wantUpdate && canAdjust; // updating existing items needs the stock permission
+  const [wantCosts, setFixCosts] = useState(false);
+  const fixCosts = wantCosts && updateExisting; // correcting costs only works together with updating existing items
 
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
@@ -34,12 +36,12 @@ export default function StockImport() {
 
   const count = (s: Checked["status"]) => rows.filter((r) => r.status === s).length;
 
-  async function check(parsed: ParsedRow[], update: boolean) {
+  async function check(parsed: ParsedRow[], update: boolean, costs: boolean) {
     const good = parsed.filter((p) => !p.error);
     const results = new Map<number, { status: Checked["status"]; itemCode?: string; message?: string }>();
     for (let i = 0; i < good.length; i += CHUNK) {
       const chunk = good.slice(i, i + CHUNK);
-      const res = await importBatch({ rows: chunk.map((c) => c.row), dryRun: true, updateExisting: update });
+      const res = await importBatch({ rows: chunk.map((c) => c.row), dryRun: true, updateExisting: update, updateCosts: update && costs });
       // Keep ONLY status / code / message from the server. Its result also has a `row` field (the row's index); spreading it over the
       // parsed row replaced the product data (`row`) with a number, so the preview showed blank names and the import sent invalid arguments.
       res.results.forEach((r) => results.set(chunk[r.row].line, { status: r.status, itemCode: r.itemCode, message: r.message }));
@@ -60,7 +62,7 @@ export default function StockImport() {
       const { rows: parsed, missing } = await parseProductFile(file);
       if (missing.length) throw new Error(tr("Faili halina vichwa vya safu vinavyotarajiwa: {0}. Pakua template ya mfumo.", [missing.join(", ")]));
       if (!parsed.length) throw new Error(tr("Faili halina bidhaa."));
-      await check(markFileDuplicates(parsed), updateExisting);
+      await check(markFileDuplicates(parsed), updateExisting, fixCosts);
     } catch (e) { setRows([]); setFileName(""); toast.error(errorText(e, "Imeshindikana kusoma faili.")); }
     finally { setBusy(false); if (input.current) input.current.value = ""; }
   }
@@ -77,7 +79,7 @@ export default function StockImport() {
       setProgress(tr("Inaingiza {0} / {1}…", [Math.min(i + CHUNK, valid.length), valid.length]));
       const chunk = valid.slice(i, i + CHUNK);
       try {
-        const res = await importBatch({ rows: chunk.map((v) => v.row), dryRun: false, updateExisting });
+        const res = await importBatch({ rows: chunk.map((v) => v.row), dryRun: false, updateExisting, updateCosts: fixCosts });
         created += res.created; updated += res.updated;
         // Rows the server refused at save time (e.g. changed since the preview) are reported, never dropped silently.
         for (const r of res.results) if (r.status === "error") failed.push({ line: chunk[r.row].line, name: chunk[r.row].row.name, message: r.message ?? "" });
@@ -116,8 +118,12 @@ export default function StockImport() {
             <input ref={input} type="file" accept=".xlsx" className="hidden" disabled={busy} onChange={(e) => void onFile(e.target.files?.[0])} />
           </label>
           <label className="mt-3 flex items-center gap-2 text-sm">
-            <input type="checkbox" disabled={!canAdjust} checked={updateExisting} onChange={(e) => { setUpdateExisting(e.target.checked); if (rows.length) void check(rows, e.target.checked); }} />
+            <input type="checkbox" disabled={!canAdjust} checked={updateExisting} onChange={(e) => { setUpdateExisting(e.target.checked); if (rows.length) void check(rows, e.target.checked, wantCosts); }} />
             {tr("Boresha bei na taarifa za bidhaa zilizopo tayari")}
+          </label>
+          <label className="mt-2 flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" disabled={!updateExisting} checked={fixCosts} onChange={(e) => { setFixCosts(e.target.checked); if (rows.length) void check(rows, updateExisting, e.target.checked); }} />
+            <span>{tr("Rekebisha pia gharama (bei ya manunuzi) za bidhaa zilizopo")}<span className="block text-xs text-muted-foreground">{tr("Gharama pekee ndiyo inabadilishwa. Idadi ya stock na mauzo yaliyopita havibadiliki.")}</span></span>
           </label>
         </Panel>
       </div>

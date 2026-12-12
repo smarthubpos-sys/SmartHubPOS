@@ -1,10 +1,13 @@
 import { ingredientOnlyIds, onSalesMenu } from "./menuVisibility";
+import { lastCostOf } from "./costing";
 import { isMenuItem } from "./autoProduce";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { v, ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessRecord, filterScoped, logAudit, normalizeRole, requireActiveUser, resolveWriteScope, requirePermission, scopedRows } from "./access";
-import { allocateSellingPointInvoiceNo, deductStockOnce } from "./waiterOrders";
+import { allocateSellingPointInvoiceNo, deductStockOnce, removeStockTakeOrder } from "./waiterOrders";
+import { orderHasPayment } from "./waiterRefund";
+import { splitShortage } from "./shortageSplit";
 import { assertDate, assertFinite, getSystemAccount, postSystemJournal, roundMoney } from "./ledger";
 const validQty = (n: number) => Number.isFinite(n) && n >= 0;
 export const listMovements = query({ args: { productId: v.optional(v.id("products")) }, handler: async (ctx, args) => { const user = await requirePermission(ctx, "stock.view", "stock");
@@ -28,7 +31,7 @@ async function applyAdjustment(ctx: AdjustCtx, user: AdjustUser, scope: AdjustSc
   if (delta === 0) throw new ConvexError("Kiasi kipya ni sawa na kilichopo; hakuna cha kurekebisha.");
   const finalQty = args.baseQty === undefined ? args.newQty : Math.round((p.currentQty + delta) * 1e8) / 1e8;
   if (!validQty(finalQty)) throw new ConvexError(`Marekebisho ya tarehe hii yangeshusha stock ya sasa ya ${p.name} chini ya sifuri; angalia mauzo ya baada ya tarehe hiyo.`);
-  const unitCost = p.weightedAvgCost ?? p.lastPurchaseCost ?? 0;
+  const unitCost = lastCostOf(p);
   await ctx.db.patch("products", args.productId, { currentQty: finalQty });
   const id = await ctx.db.insert("stockAdjustments", { ...scope, adjustmentDate: args.adjustmentDate, productId: args.productId, qtyBefore: before, adjustmentQty: delta, qtyAfter: args.newQty, reason: args.reason, reference: args.reference, status: "approved", requestedBy: user._id, approvedBy: user._id, approvedAt: new Date().toISOString() });
   await ctx.db.insert("stockMovements", { ...scope, movementDate: args.adjustmentDate, productId: args.productId, movementType: "adjustment", referenceId: String(id), referenceType: "stockAdjustment", qtyIn: Math.max(delta, 0), qtyOut: Math.max(-delta, 0), runningBalance: finalQty, unitCost, notes: args.reason, createdBy: user._id });
@@ -53,88 +56,246 @@ export const adjust = mutation({
 });
 
 const MAX_TAKE_LINES = 400; // each line writes ~5 documents; stays far below the per-mutation write limit
+const MAX_SHORTAGE_STAFF = 12;
+const takeShare = v.object({ userId: v.id("users"), weight: v.optional(v.number()) }); // weight = this person's part of the shortage (1 each = an even split)
+const takeArgs = {
+  adjustmentDate: v.string(), reason: v.string(),
+  lines: v.array(v.object({ productId: v.id("products"), counted: v.number() })),
+  sellShortageTo: v.optional(v.id("users")), // one person (kept for older callers)
+  sellShortageSplit: v.optional(v.array(takeShare)), // two or more people: the shortage is shared between them
+};
+type TakeInput = {
+  adjustmentDate: string; reason: string; lines: Array<{ productId: Id<"products">; counted: number }>;
+  sellShortageTo?: Id<"users">; sellShortageSplit?: Array<{ userId: Id<"users">; weight?: number }>;
+};
+const TAKE_REF = /^ST-(\d{4})(\d{2})(\d{2})-[A-Z0-9]{1,8}$/;
+const takeDateOf = (reference: string) => { const m = TAKE_REF.exec(reference); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; };
+const stripRef = (reason: string, reference: string) => reason.endsWith(` (${reference})`) ? reason.slice(0, -(reference.length + 3)) : reason;
+
+/** The saved parts of one stock take: its approved corrections and the orders that sold its shortage. */
+async function loadTake(ctx: QueryCtx, user: Doc<"users">, scope: AdjustScope, reference: string, date: string) {
+  const adjRows = await ctx.db.query("stockAdjustments").withIndex("by_date", (q) => q.eq("adjustmentDate", date)).collect();
+  const adjustments = filterScoped(user, adjRows).filter((x) => x.reference === reference && x.tenantId === scope.tenantId);
+  const orders = new Map<string, Doc<"waiterOrders">>();
+  if (scope.tenantId) {
+    const tenantId = scope.tenantId;
+    for (const o of await ctx.db.query("waiterOrders").withIndex("by_tenant_take", (q) => q.eq("tenantId", tenantId).eq("stockTakeRef", reference)).collect()) orders.set(String(o._id), o);
+    // Shortage orders made before the stock-take number was stored on them are found by their customer name.
+    for (const o of await ctx.db.query("waiterOrders").withIndex("by_tenant_created", (q) => q.eq("tenantId", tenantId).gte("createdAt", `${date}T00:00:00.000Z`)).collect()) {
+      if (o.customerName === `Stock take ${reference}`) orders.set(String(o._id), o);
+    }
+  }
+  return { adjustments, orders: [...orders.values()] };
+}
 
 /**
- * STOCK TAKE: the counted quantities of many products are saved at once. Only products whose count differs from the system are adjusted
- * (system quantity -> counted), each as a normal Quantity Adjustment with the same ledger entry, and all share one stock-take reference.
- * The whole take is refused (nothing saved) when any line is invalid, so a take is never half applied.
+ * The counting itself, shared by a new Stock Take and by editing one. Only products whose count differs from the system are corrected
+ * (system quantity -> counted), each as a normal Quantity Adjustment with its ledger entry, all under one stock-take reference.
+ * The shortage can be SOLD at the selling price to one person or SHARED between two or more people (each gets one Selling Point order).
  */
-export const stockTake = mutation({
-  args: { adjustmentDate: v.string(), reason: v.string(), lines: v.array(v.object({ productId: v.id("products"), counted: v.number() })), sellShortageTo: v.optional(v.id("users")) },
-  handler: async (ctx, a) => {
-    const user = await requirePermission(ctx, "stock.adjust", "stock");
-    const scope = await resolveWriteScope(ctx, user);
-    assertDate(a.adjustmentDate, "Tarehe ya stock take");
-    const reason = a.reason.trim();
-    if (!reason) throw new ConvexError("Weka sababu au jina la stock take (mfano: Stock take ya mwisho wa mwezi).");
-    if (a.lines.length === 0) throw new ConvexError("Hakuna bidhaa zilizohesabiwa.");
-    if (a.lines.length > MAX_TAKE_LINES) throw new ConvexError(`Hifadhi bidhaa zisizozidi ${MAX_TAKE_LINES} kwa mara moja; chagua group moja moja.`);
-    const seen = new Set<string>();
-    for (const l of a.lines) {
-      if (seen.has(String(l.productId))) throw new ConvexError("Bidhaa moja imeorodheshwa mara mbili.");
-      seen.add(String(l.productId));
-      assertFinite(l.counted, "Kiasi kilichohesabiwa");
-      if (!validQty(l.counted)) throw new ConvexError("Kiasi kilichohesabiwa lazima kiwe sifuri au zaidi.");
+async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustScope, a: TakeInput, reference: string) {
+  assertDate(a.adjustmentDate, "Tarehe ya stock take");
+  const reason = a.reason.trim();
+  if (!reason) throw new ConvexError("Weka sababu au jina la stock take (mfano: Stock take ya mwisho wa mwezi).");
+  if (a.lines.length === 0) throw new ConvexError("Hakuna bidhaa zilizohesabiwa.");
+  if (a.lines.length > MAX_TAKE_LINES) throw new ConvexError(`Hifadhi bidhaa zisizozidi ${MAX_TAKE_LINES} kwa mara moja; chagua group moja moja.`);
+  const seen = new Set<string>();
+  for (const l of a.lines) {
+    if (seen.has(String(l.productId))) throw new ConvexError("Bidhaa moja imeorodheshwa mara mbili.");
+    seen.add(String(l.productId));
+    assertFinite(l.counted, "Kiasi kilichohesabiwa");
+    if (!validQty(l.counted)) throw new ConvexError("Kiasi kilichohesabiwa lazima kiwe sifuri au zaidi.");
+  }
+  let adjusted = 0, unchanged = 0, shortageValue = 0, overageValue = 0;
+  // SELL THE SHORTAGE: what is missing on the shelf (counted < system) is sold, at the SELLING price, to the chosen staff.
+  // With 2+ people it is shared by their parts (equal by default). Each person gets one Selling Point order on his account, so the
+  // cashier receives the money through "Receive waiters' money". Overages are never sold: they are only added to stock as a normal adjustment.
+  const soldLines: Array<{ productId: Id<"products">; productName: string; qty: number; unitPrice: number; lineTotal: number }> = [];
+  const rawShares = a.sellShortageSplit?.length ? a.sellShortageSplit : a.sellShortageTo ? [{ userId: a.sellShortageTo, weight: 1 }] : [];
+  if (rawShares.length > MAX_SHORTAGE_STAFF) throw new ConvexError(`Upungufu unaweza kugawiwa watu wasiozidi ${MAX_SHORTAGE_STAFF}.`);
+  const sellers: Array<{ user: Doc<"users">; weight: number }> = [];
+  if (rawShares.length) {
+    await requirePermission(ctx, "waiterOrders.manage", "waiterOrders");
+    const chosen = new Set<string>();
+    for (const s of rawShares) {
+      if (chosen.has(String(s.userId))) throw new ConvexError("Mtumiaji mmoja amechaguliwa mara mbili kwenye kugawa upungufu.");
+      chosen.add(String(s.userId));
+      const weight = s.weight ?? 1;
+      if (!Number.isFinite(weight) || weight <= 0) throw new ConvexError("Sehemu ya kila mtu wa kugawiwa upungufu lazima iwe zaidi ya sifuri.");
+      const u = await ctx.db.get("users", s.userId);
+      if (!u || u.tenantId !== scope.tenantId || u.isActive === false || ["super_admin", "superadmin"].includes(normalizeRole(u.role))) throw new ConvexError("Mtumiaji aliyechaguliwa hayupo kwenye biashara hii.");
+      sellers.push({ user: u, weight });
     }
-    const reference = `ST-${a.adjustmentDate.replace(/-/g, "")}-${Date.now().toString(36).toUpperCase().slice(-4)}`;
-    let adjusted = 0, unchanged = 0, shortageValue = 0, overageValue = 0;
-    // SELL THE SHORTAGE: what is missing on the shelf (counted < system) is sold, at the SELLING price, to the chosen staff member.
-    // It becomes one Selling Point order on his account, so the cashier receives the money through "Receive waiters' money".
-    // Overages are never sold: they are only added to stock as a normal adjustment.
-    const soldLines: Array<{ productId: Id<"products">; productName: string; qty: number; unitPrice: number; lineTotal: number }> = [];
-    let seller: Doc<"users"> | null = null;
-    if (a.sellShortageTo) {
-      await requirePermission(ctx, "waiterOrders.manage", "waiterOrders");
-      seller = await ctx.db.get("users", a.sellShortageTo);
-      if (!seller || seller.tenantId !== scope.tenantId || seller.isActive === false || ["super_admin", "superadmin"].includes(normalizeRole(seller.role))) throw new ConvexError("Mtumiaji aliyechaguliwa hayupo kwenye biashara hii.");
-    }
-    // Stock on the stock-take date = today's quantity minus everything that moved AFTER that date (same basis as the Closing Stock report).
-    const later = new Map<string, number>();
-    if (scope.tenantId) {
-      const tenantId = scope.tenantId;
-      const after = await ctx.db.query("stockMovements").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId).gt("movementDate", a.adjustmentDate)).collect();
-      for (const m of after) later.set(String(m.productId), (later.get(String(m.productId)) ?? 0) + m.qtyIn - m.qtyOut);
-    }
-    for (const l of a.lines) {
-      const p = await ctx.db.get("products", l.productId);
-      if (!p || !canAccessRecord(user, p)) throw new ConvexError("Bidhaa haipatikani kwenye branch yako.");
-      if (isMenuItem(p)) { unchanged++; continue; } // a menu item has no quantity to count
-      const systemQty = Math.round((p.currentQty - (later.get(String(p._id)) ?? 0)) * 1e8) / 1e8;
-      if (Math.round((l.counted - systemQty) * 1e8) === 0) { unchanged++; continue; }
-      if (seller && l.counted < systemQty) {
-        const qty = Math.round((systemQty - l.counted) * 1e8) / 1e8;
-        if (!Number.isFinite(p.sellingPrice) || p.sellingPrice <= 0) throw new ConvexError(`Bei ya kuuzia ya ${p.name} haijawekwa; weka bei kwanza kabla ya kuuza upungufu.`);
-        soldLines.push({ productId: p._id, productName: p.name, qty, unitPrice: p.sellingPrice, lineTotal: roundMoney(qty * p.sellingPrice) });
-        adjusted++;
-        shortageValue += roundMoney(qty * (p.weightedAvgCost ?? p.lastPurchaseCost ?? 0));
-        continue;
-      }
-      const r = await applyAdjustment(ctx, user, scope, { productId: l.productId, newQty: l.counted, reason: `${reason} (${reference})`, adjustmentDate: a.adjustmentDate, reference, baseQty: systemQty });
+  }
+  // Stock on the stock-take date = today's quantity minus everything that moved AFTER that date (same basis as the Closing Stock report).
+  const later = new Map<string, number>();
+  if (scope.tenantId) {
+    const tenantId = scope.tenantId;
+    const after = await ctx.db.query("stockMovements").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId).gt("movementDate", a.adjustmentDate)).collect();
+    for (const m of after) later.set(String(m.productId), (later.get(String(m.productId)) ?? 0) + m.qtyIn - m.qtyOut);
+  }
+  for (const l of a.lines) {
+    const p = await ctx.db.get("products", l.productId);
+    if (!p || !canAccessRecord(user, p)) throw new ConvexError("Bidhaa haipatikani kwenye branch yako.");
+    if (isMenuItem(p)) { unchanged++; continue; } // a menu item has no quantity to count
+    const systemQty = Math.round((p.currentQty - (later.get(String(p._id)) ?? 0)) * 1e8) / 1e8;
+    if (Math.round((l.counted - systemQty) * 1e8) === 0) { unchanged++; continue; }
+    if (sellers.length && l.counted < systemQty) {
+      const qty = Math.round((systemQty - l.counted) * 1e8) / 1e8;
+      if (!Number.isFinite(p.sellingPrice) || p.sellingPrice <= 0) throw new ConvexError(`Bei ya kuuzia ya ${p.name} haijawekwa; weka bei kwanza kabla ya kuuza upungufu.`);
+      soldLines.push({ productId: p._id, productName: p.name, qty, unitPrice: p.sellingPrice, lineTotal: roundMoney(qty * p.sellingPrice) });
       adjusted++;
-      if (r.delta < 0) shortageValue += r.value; else overageValue += r.value;
+      shortageValue += roundMoney(qty * lastCostOf(p));
+      continue;
     }
-    let soldInvoiceNo: string | undefined, soldTotal = 0;
-    if (seller && soldLines.length) {
-      const now = new Date().toISOString();
-      soldInvoiceNo = await allocateSellingPointInvoiceNo(ctx, user, scope.tenantId!);
-      soldTotal = roundMoney(soldLines.reduce((n, x) => n + x.lineTotal, 0));
+    const r = await applyAdjustment(ctx, user, scope, { productId: l.productId, newQty: l.counted, reason: `${reason} (${reference})`, adjustmentDate: a.adjustmentDate, reference, baseQty: systemQty });
+    adjusted++;
+    if (r.delta < 0) shortageValue += r.value; else overageValue += r.value;
+  }
+  const sales: Array<{ userId: Id<"users">; name: string; invoiceNo: string; total: number }> = [];
+  if (sellers.length && soldLines.length) {
+    const now = new Date().toISOString();
+    const parts = splitShortage(soldLines.map((l) => l.qty), sellers.map((s) => s.weight)); // parts[line][person]
+    for (let i = 0; i < sellers.length; i++) {
+      const seller = sellers[i].user;
+      const mine = soldLines.flatMap((l, li) => parts[li][i] > 1e-9 ? [{ productId: l.productId, productName: l.productName, qty: parts[li][i], unitPrice: l.unitPrice, lineTotal: roundMoney(parts[li][i] * l.unitPrice) }] : []);
+      if (!mine.length) continue; // a person whose part came to less than one unit gets no order
+      const invoiceNo = await allocateSellingPointInvoiceNo(ctx, user, scope.tenantId!);
+      const total = roundMoney(mine.reduce((n, x) => n + x.lineTotal, 0));
       const orderId = await ctx.db.insert("waiterOrders", {
-        tenantId: scope.tenantId!, branchId: scope.branchId, invoiceNo: soldInvoiceNo,
+        tenantId: scope.tenantId!, branchId: scope.branchId, invoiceNo,
         customerName: `Stock take ${reference}`, waiterId: seller._id, waiterName: seller.name || seller.username || "Staff",
-        status: "pending", sentAt: now, stockDeducted: false, lines: soldLines, total: soldTotal,
+        status: "pending", sentAt: now, stockDeducted: false, lines: mine, total, stockTakeRef: reference,
         notes: `${reason} (${reference})`, createdAt: now, updatedAt: now,
       });
       const order = (await ctx.db.get("waiterOrders", orderId))!;
       await deductStockOnce(ctx, order, user, { tenantId: scope.tenantId, branchId: scope.branchId }); // takes the shortage out of stock; a failure rolls back the whole take
-      await logAudit(ctx, user, { action: "stock_take_sell_shortage", module: "stock", referenceId: String(orderId), referenceType: "waiterOrder", details: `${reference}; ${soldInvoiceNo}; jumla ${soldTotal}; mhudumu ${seller.name || seller.username || ""}` });
+      await logAudit(ctx, user, { action: "stock_take_sell_shortage", module: "stock", referenceId: String(orderId), referenceType: "waiterOrder", details: `${reference}; ${invoiceNo}; jumla ${total}; mhudumu ${seller.name || seller.username || ""}${sellers.length > 1 ? `; wamegawana ${sellers.length}` : ""}` });
+      sales.push({ userId: seller._id, name: seller.name || seller.username || "Staff", invoiceNo, total });
     }
-    return { reference, adjusted, unchanged, shortageValue: roundMoney(shortageValue), overageValue: roundMoney(overageValue), soldInvoiceNo, soldTotal, soldCount: soldLines.length };
+  }
+  const soldTotal = roundMoney(sales.reduce((n, x) => n + x.total, 0));
+  return { reference, adjusted, unchanged, shortageValue: roundMoney(shortageValue), overageValue: roundMoney(overageValue), soldInvoiceNo: sales[0]?.invoiceNo, soldTotal, soldCount: soldLines.length, sales };
+}
+
+/** STOCK TAKE: the counted quantities of many products are saved at once; the whole take is refused (nothing saved) when any line is invalid. */
+export const stockTake = mutation({
+  args: takeArgs,
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.adjust", "stock");
+    const scope = await resolveWriteScope(ctx, user);
+    assertDate(a.adjustmentDate, "Tarehe ya stock take");
+    const reference = `ST-${a.adjustmentDate.replace(/-/g, "")}-${Date.now().toString(36).toUpperCase().slice(-4)}`;
+    return await runStockTake(ctx, user, scope, a, reference);
+  },
+});
+
+/**
+ * EDIT A SAVED STOCK TAKE (same stock-take number, same date). The old take is first taken back — its corrections are reversed (with their ledger
+ * entries; the old rows stay in the history marked "reversed") and the orders that sold its shortage are removed (stock returns) — then the new counts
+ * are applied exactly like a new take. It is all one step: if anything is refused (for example the shortage was already received by a cashier)
+ * nothing changes at all.
+ */
+export const editStockTake = mutation({
+  args: { reference: v.string(), ...takeArgs },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.adjust", "stock");
+    const scope = await resolveWriteScope(ctx, user);
+    const reference = a.reference.trim();
+    const date = takeDateOf(reference);
+    if (!date) throw new ConvexError("Namba ya stock take si sahihi.");
+    if (a.adjustmentDate !== date) throw new ConvexError("Tarehe ya stock take haibadilishwi wakati wa kuhariri. Kama tarehe ni potofu, anza stock take mpya.");
+    const { adjustments, orders } = await loadTake(ctx, user, scope, reference, date);
+    const live = adjustments.filter((x) => x.status === "approved");
+    if (!live.length && !orders.length) throw new ConvexError("Stock take hii haipatikani au tayari imehaririwa kikamilifu.");
+    for (const o of orders) await removeStockTakeOrder(ctx, user, o);
+    for (const x of live) {
+      const back = await applyAdjustment(ctx, user, scope, { productId: x.productId, newQty: x.qtyBefore, reason: `${stripRef(x.reason, reference)} — imebatilishwa kwa kuhariri (${reference})`, adjustmentDate: date, reference, baseQty: x.qtyAfter });
+      await ctx.db.patch("stockAdjustments", x._id, { status: "reversed" });
+      await ctx.db.patch("stockAdjustments", back.id, { status: "reversal" });
+    }
+    const result = await runStockTake(ctx, user, scope, a, reference);
+    await logAudit(ctx, user, { action: "stock_take_edit", module: "stock", referenceId: reference, referenceType: "stockTake", details: `${reference}; marekebisho ${live.length} yalibatilishwa, oda za upungufu ${orders.length} zimerudishwa; sasa bidhaa ${result.adjusted}` });
+    return result;
+  },
+});
+
+/** Saved stock takes of a period (newest first) with what can be done to each: the Edit button reads this. */
+export const stockTakeList = query({
+  args: { startDate: v.string(), endDate: v.string() },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.view", "stock");
+    const scope = await resolveWriteScope(ctx, user, { tenantWide: true });
+    const takes = new Map<string, { reference: string; date: string; reason: string; adjusted: number; soldTo: Array<{ name: string; invoiceNo: string; total: number }>; locked: boolean }>();
+    const entry = (reference: string, date: string, reason: string) => { let t = takes.get(reference); if (!t) { t = { reference, date, reason, adjusted: 0, soldTo: [], locked: false }; takes.set(reference, t); } return t; };
+    const adjRows = await ctx.db.query("stockAdjustments").withIndex("by_date", (q) => q.gte("adjustmentDate", a.startDate).lte("adjustmentDate", a.endDate)).collect();
+    for (const x of filterScoped(user, adjRows)) {
+      if (!x.reference || !TAKE_REF.test(x.reference) || x.tenantId !== scope.tenantId) continue;
+      const t = entry(x.reference, x.adjustmentDate, stripRef(x.reason, x.reference));
+      if (x.status === "approved") { t.adjusted += 1; t.reason = stripRef(x.reason, x.reference); } // the current name, not that of a reversed row
+    }
+    if (scope.tenantId) {
+      const tenantId = scope.tenantId;
+      for (const o of await ctx.db.query("waiterOrders").withIndex("by_tenant_take", (q) => q.eq("tenantId", tenantId).gt("stockTakeRef", "")).collect()) {
+        const d = o.stockTakeRef ? takeDateOf(o.stockTakeRef) : null;
+        if (!o.stockTakeRef || !d || d < a.startDate || d > a.endDate) continue;
+        const t = entry(o.stockTakeRef, d, stripRef(o.notes ?? "", o.stockTakeRef) || o.stockTakeRef);
+        t.soldTo.push({ name: o.waiterName, invoiceNo: o.invoiceNo ?? "", total: o.total });
+        if (o.assignedInvoiceId || orderHasPayment(o)) t.locked = true;
+      }
+    }
+    return [...takes.values()].filter((t) => t.adjusted > 0 || t.soldTo.length > 0).sort((x, y) => y.date.localeCompare(x.date) || y.reference.localeCompare(x.reference));
+  },
+});
+
+/**
+ * Everything the screen needs to open a saved stock take for editing: its counts, the people the shortage was shared with, and
+ * `restore` = how much to add to each product's quantity on that date to get the stock BEFORE this take (the screen compares new counts with that).
+ */
+export const stockTakeDetail = query({
+  args: { reference: v.string() },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "stock.adjust", "stock");
+    const scope = await resolveWriteScope(ctx, user, { tenantWide: true });
+    const reference = a.reference.trim();
+    const date = takeDateOf(reference);
+    if (!date) throw new ConvexError("Namba ya stock take si sahihi.");
+    const { adjustments, orders } = await loadTake(ctx, user, scope, reference, date);
+    const live = adjustments.filter((x) => x.status === "approved");
+    if (!live.length && !orders.length) throw new ConvexError("Stock take hii haipatikani.");
+    const counted = new Map<string, number>(); // product -> counted
+    const restore = new Map<string, number>(); // product -> quantity to add back to get the stock before the take
+    for (const x of live) { counted.set(String(x.productId), x.qtyAfter); restore.set(String(x.productId), (restore.get(String(x.productId)) ?? 0) - x.adjustmentQty); }
+    const soldQty = new Map<string, number>();
+    for (const o of orders) for (const l of o.lines) soldQty.set(String(l.productId), (soldQty.get(String(l.productId)) ?? 0) + l.qty);
+    const orderIds = new Set(orders.map((o) => String(o._id)));
+    for (const [pid, qty] of soldQty) {
+      const productId = pid as Id<"products">;
+      const p = await ctx.db.get("products", productId);
+      if (!p) continue;
+      const moves = (await ctx.db.query("stockMovements").withIndex("by_product", (q) => q.eq("productId", productId)).collect()).filter((m) => m.movementDate > date);
+      const laterAll = moves.reduce((n, m) => n + m.qtyIn - m.qtyOut, 0);
+      const saleInLater = moves.filter((m) => m.referenceType === "waiterOrder" && orderIds.has(String(m.referenceId))).reduce((n, m) => n + m.qtyOut - m.qtyIn, 0);
+      const sysNow = p.currentQty - laterAll; // what the system shows for that date now
+      const before = sysNow + (qty - saleInLater); // ...plus the part of the sale that sysNow has already lost
+      counted.set(pid, Math.round((before - qty) * 1e8) / 1e8);
+      restore.set(pid, (restore.get(pid) ?? 0) + (qty - saleInLater));
+    }
+    const names = new Map<string, string>();
+    for (const pid of counted.keys()) names.set(pid, (await ctx.db.get("products", pid as Id<"products">))?.name ?? "Bidhaa");
+    const reasonRow = live[0] ? stripRef(live[0].reason, reference) : stripRef(orders[0]?.notes ?? "", reference);
+    return {
+      reference, date, reason: reasonRow || reference,
+      lines: [...counted].map(([productId, c]) => ({ productId: productId as Id<"products">, productName: names.get(productId) ?? "", counted: c })),
+      restore: [...restore].map(([productId, add]) => ({ productId: productId as Id<"products">, add: Math.round(add * 1e8) / 1e8 })),
+      shares: orders.map((o) => ({ userId: o.waiterId, name: o.waiterName, total: o.total, invoiceNo: o.invoiceNo ?? "", locked: !!(o.assignedInvoiceId || orderHasPayment(o)) })),
+    };
   },
 });
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round8 = (n: number) => Math.round((n + Number.EPSILON) * 1e8) / 1e8;
-const costOf = (p: Pick<Doc<"products">, "weightedAvgCost" | "lastPurchaseCost"> | undefined) => p?.weightedAvgCost ?? p?.lastPurchaseCost ?? 0;
+const costOf = (p: Pick<Doc<"products">, "weightedAvgCost" | "lastPurchaseCost"> | undefined) => lastCostOf(p);
 
 /**
  * Single source of truth for every Stock screen and report.
