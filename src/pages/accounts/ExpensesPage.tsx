@@ -14,6 +14,7 @@ import { useMoney } from "@/hooks/use-money.ts";
 import { formatDate, localDate } from "@/lib/format.ts";
 import { methodArgs, pickMethodKey, usePaymentMethods } from "@/hooks/use-payment-methods.ts";
 import { tr } from "@/lib/i18n.ts";
+import DirectorFunds from "./DirectorFunds.tsx";
 
 const catLabel = (c: string) => ({ rent: tr("Kodi ya pango"), electricity: tr("Umeme"), water: tr("Maji"), internet: tr("Intaneti / simu"), tax: tr("Kodi na leseni"), transport: tr("Usafiri"), other: tr("Nyingine") } as Record<string, string>)[c] ?? c;
 const methodLabel = (m: string) => ({ cash: tr("Fedha taslimu"), bank: tr("Benki"), mobile: tr("Pesa za simu") } as Record<string, string>)[m] ?? m;
@@ -33,6 +34,7 @@ export default function ExpensesPage() {
   const methods = usePaymentMethods();
   const { busy, run } = useSubmit();
   const navigate = useNavigate();
+  const [tab, setTab] = useState<"expenses" | "director">("expenses");
   const [dayDone, setDayDone] = useState(false); // "I finished entering today's expenses" -> offers the day report
   const today = localDate();
   const [filter, setFilter] = useState<"open" | "overdue" | "paid" | "all">("open");
@@ -61,7 +63,14 @@ export default function ExpensesPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <PageHeader icon={Receipt} title={tr("Matumizi ya kawaida (Expenses)")} subtitle={tr("Matumizi ya biashara: pango, umeme, maji, kodi na nyinginezo. Malipo yanaingia kwenye hesabu kiotomatiki.")}
-        actions={<Button onClick={() => { setEditId(null); setF(blank); setShowForm((v) => !v); }}><Plus className="mr-1 h-4 w-4" />{tr("Matumizi mapya")}</Button>} />
+        actions={tab === "expenses" && <Button onClick={() => { setEditId(null); setF(blank); setShowForm((v) => !v); }}><Plus className="mr-1 h-4 w-4" />{tr("Matumizi mapya")}</Button>} />
+
+      <div className="flex flex-wrap gap-1.5 border-b pb-2">
+        {([["expenses", tr("Matumizi ya biashara")], ["director", tr("Pesa ya Mkurugenzi (manunuzi)")]] as const).map(([k, label]) => (
+          <Button key={k} size="sm" variant={tab === k ? "default" : "ghost"} onClick={() => setTab(k)}>{label}</Button>
+        ))}
+      </div>
+      {tab === "director" ? <DirectorFunds /> : <>
 
       <Panel title={tr("Maliza siku")}>
         <div className="flex flex-wrap items-center gap-3">
@@ -140,7 +149,7 @@ export default function ExpensesPage() {
           <Table head={[tr("Namba"), tr("Mtoa huduma"), tr("Aina ya bili"), tr("Tarehe ya mwisho"), tr("Kiasi"), tr("Imelipwa"), tr("Hali"), ""]}>
             {shown.map((b) => (
               <tr key={b._id}>
-                <td className="whitespace-nowrap font-medium">{b.billNumber}</td><td>{b.vendor}</td><td>{catLabel(b.category)}</td>
+                <td className="whitespace-nowrap font-medium">{b.billNumber}</td><td>{b.vendor}{b.notes && <div className="max-w-xs whitespace-normal text-xs text-muted-foreground">{b.notes}</div>}</td><td>{catLabel(b.category)}</td>
                 <td className="whitespace-nowrap">{formatDate(b.dueDate)}</td><td className="whitespace-nowrap">{money(b.amount)}</td><td className="whitespace-nowrap">{money(b.paidAmount)}</td>
                 <td>{pill(status(b))}</td>
                 <td className="whitespace-nowrap text-right">
@@ -153,6 +162,7 @@ export default function ExpensesPage() {
           </Table>
         )}
       </Panel>
+      </>}
     </div>
   );
 }

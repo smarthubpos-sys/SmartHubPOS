@@ -171,7 +171,9 @@ export type WaiterSalesRow = { bk: string; orders: number; sales: number; cost: 
 export type RepaidRow = { bk: string; amount: number };
 /** Sales and money received by payment method, read with the rules of the Staff Sales report (see periodReport.staffSales). */
 export type StaffSalesData = { sales: Array<{ bk: string; amount: number }>; methods: Array<{ bk: string; method: string; amount: number }> };
-export type DebtsData = { waiters: DebtRow[]; customers: DebtRow[]; waiterSales?: WaiterSalesRow[]; repaid?: RepaidRow[]; staffSales?: StaffSalesData };
+/** Director's purchase money of the period: shown on the report on its own, never added to any total of the business. */
+export type DirectorData = { opening: number; rows: Array<{ bk: string; d: string; kind: "received" | "spent"; t: string; a: number }> };
+export type DebtsData = { director?: DirectorData; waiters: DebtRow[]; customers: DebtRow[]; waiterSales?: WaiterSalesRow[]; repaid?: RepaidRow[]; staffSales?: StaffSalesData };
 
 /**
  * The statement of a report (all departments, or one department `bk`), from its journal summary and its debts block.

@@ -113,7 +113,7 @@ export const chunk = query({
       const exp = await billReportLine(b);
       let acc = byBranch.get(bk); if (!acc) { acc = new Map(); byBranch.set(bk, acc); }
       entryRows({ entryDate: b.billDate, sourceType: "bill_current", lines: [{ code: exp.code, name: exp.name, type: "expense", debit: b.amount, credit: 0 }] }, acc);
-      const list = itemsBy.get(bk) ?? []; list.push({ bk, d: b.billDate, t: `Bill ${b.billNumber}: ${b.vendor}`.slice(0, 160), c: exp.name, a: round2(b.amount) }); itemsBy.set(bk, list);
+      const list = itemsBy.get(bk) ?? []; list.push({ bk, d: b.billDate, t: [`Bill ${b.billNumber}: ${b.vendor}`, b.notes?.trim()].filter(Boolean).join(" — ").slice(0, 300), c: exp.name, a: round2(b.amount) }); itemsBy.set(bk, list);
     }
     const keys = new Set([...byBranch.keys(), ...itemsBy.keys()]);
     return { tooBig: false, sections: [...keys].map((bk) => ({ bk, rows: accRows(byBranch.get(bk) ?? new Map()), items: itemsBy.get(bk) ?? [] })) };
@@ -267,10 +267,28 @@ export const header = query({
   },
 });
 
+/** Director's purchase money: what was brought forward before the period, and every entry inside it. */
+export const directorMoney = query({
+  args: { from: v.string(), to: v.string(), scope: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const user = await requirePermission(ctx, "accounts.reports.view", "accounts");
+    if (!isDate(a.from) || !isDate(a.to) || a.to < a.from) throw new ConvexError("Tarehe za ripoti si sahihi.");
+    const sc = await reportScope(ctx, user, a.scope);
+    const tenantId = sc.tenantId;
+    if (!tenantId) return { opening: 0, rows: [] };
+    const all = await ctx.db.query("directorFunds").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId).lte("date", a.to)).collect();
+    const mine = all.filter((r) => !r.voided && (!sc.only || bkey(r.branchId) === sc.only));
+    const opening = round2(mine.filter((r) => r.date < a.from).reduce((n, r) => n + (r.kind === "received" ? r.amount : -r.amount), 0));
+    const rows = mine.filter((r) => r.date >= a.from).map((r) => ({ bk: bkey(r.branchId), d: r.date, kind: r.kind, t: [r.description, r.person].filter(Boolean).join(" — "), a: r.amount }));
+    return { opening, rows };
+  },
+});
+
+const directorValidator = v.object({ opening: v.number(), rows: v.array(v.object({ bk: v.string(), d: v.string(), kind: v.union(v.literal("received"), v.literal("spent")), t: v.string(), a: v.number() })) });
 const itemValidator = v.object({ bk: v.string(), d: v.string(), t: v.string(), c: v.string(), a: v.number() });
 const debtValidator = v.object({ bk: v.string(), name: v.string(), orders: v.number(), amount: v.number(), cost: v.number() });
 const sectionValidator = v.object({ bk: v.string(), name: v.string(), rows: v.array(v.object({ g: v.string(), k: v.string(), label: v.string(), a: v.number(), b: v.number(), c: v.number() })), items: v.optional(v.array(itemValidator)) });
-const debtsValidator = v.object({ waiters: v.array(debtValidator), customers: v.array(debtValidator), waiterSales: v.optional(v.array(v.object({ bk: v.string(), orders: v.number(), sales: v.number(), cost: v.number() }))), repaid: v.optional(v.array(v.object({ bk: v.string(), amount: v.number() }))), staffSales: v.optional(v.object({ sales: v.array(v.object({ bk: v.string(), amount: v.number() })), methods: v.array(v.object({ bk: v.string(), method: v.string(), amount: v.number() })) })) });
+const debtsValidator = v.object({ director: v.optional(directorValidator), waiters: v.array(debtValidator), customers: v.array(debtValidator), waiterSales: v.optional(v.array(v.object({ bk: v.string(), orders: v.number(), sales: v.number(), cost: v.number() }))), repaid: v.optional(v.array(v.object({ bk: v.string(), amount: v.number() }))), staffSales: v.optional(v.object({ sales: v.array(v.object({ bk: v.string(), amount: v.number() })), methods: v.array(v.object({ bk: v.string(), method: v.string(), amount: v.number() })) })) });
 
 /**
  * Puts a report in the history. One line per report (same kind, dates and department): generating or saving it again updates that line instead of adding another.

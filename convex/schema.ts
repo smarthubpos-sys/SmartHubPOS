@@ -828,6 +828,19 @@ export default defineSchema({
     .index("by_date", ["expenseDate"])
     .index("by_status", ["status"]),
 
+  // ── DIRECTOR'S PURCHASE MONEY (record only: no journal, never part of sales, expenses or profit) ──
+  directorFunds: defineTable({
+    tenantId: v.optional(v.id("tenants")),
+    branchId: v.optional(v.id("branches")),
+    kind: v.union(v.literal("received"), v.literal("spent")),
+    date: v.string(),
+    amount: v.number(),
+    description: v.string(),
+    person: v.optional(v.string()),
+    voided: v.optional(v.boolean()),
+    createdBy: v.id("users"),
+  }).index("by_scope", ["tenantId", "branchId"]).index("by_tenant_date", ["tenantId", "date"]),
+
   // ── SAVED PERIOD REPORTS (day / month / year reports generated from Accounts > Period Report) ──
   reportRuns: defineTable({
     tenantId: v.id("tenants"),

@@ -1244,7 +1244,7 @@ export const CLEAR_CATEGORIES: Record<string, ClearCategory> = {
   transactions: {
     label: "Transaction Files", description: "Journal entries ZOTE (ndizo zinazotengeneza Profit & Loss, Trial Balance, Balance Sheet na ripoti za kipindi), expenses, capital receipts, bills za gharama na salio la accounts kuwa 0",
     steps: [
-      { table: "journalLines" }, { table: "journalEntries" }, { table: "expenses" }, { table: "capitalReceipts" },
+      { table: "journalLines" }, { table: "journalEntries" }, { table: "expenses" }, { table: "capitalReceipts" }, { table: "directorFunds" },
       { table: "billPayments" }, { table: "bills" }, { table: "accounts", resetBalances: true },
       { table: "reportRuns", index: "by_tenant" },
     ],

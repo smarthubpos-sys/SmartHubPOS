@@ -13,7 +13,7 @@ import { printElement } from "@/lib/print-area.ts";
 import { downloadPeriodReportExcel } from "@/lib/period-report-excel.ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu.tsx";
 import { scrollAppToTop } from "@/lib/app-scroll.ts";
-import { chunkRange, halve, periodRange, repaidTotal, statementOf, sumSections, summarize, type DebtRow, type DebtsData, type ExpenseItem, type Period, type Row, type Statement, type WaiterSalesRow } from "@/convex/reportCore.ts";
+import { chunkRange, halve, periodRange, repaidTotal, statementOf, sumSections, summarize, type DebtRow, type DebtsData, type DirectorData, type ExpenseItem, type Period, type Row, type Statement, type WaiterSalesRow } from "@/convex/reportCore.ts";
 import { toast } from "sonner";
 
 type Section = { bk: string; name: string; rows: Row[]; items?: ExpenseItem[] };
@@ -33,6 +33,8 @@ function periodText(period: Period, from: string, to: string) {
 const periodName = (p: string) => p === "day" ? tr("Ripoti ya Siku") : p === "month" ? tr("Ripoti ya Mwezi") : tr("Ripoti ya Mwaka");
 
 type MailRow = Record<string, string | number | boolean | null>;
+const directorSum = (x: DirectorData, kind: "received" | "spent") => x.rows.filter((r) => r.kind === kind).reduce((n, r) => n + r.a, 0);
+
 /** The report as plain rows for the e-mail (summary, money received by method, debts, expenses as entered). */
 function mailRowsOf(sections: Section[], debts: Debts | null): MailRow[] {
   const total = summarize(sumSections(sections.map((x) => x.rows)));
@@ -52,6 +54,13 @@ function mailRowsOf(sections: Section[], debts: Debts | null): MailRow[] {
   out.push(r(`— ${tr("Matumizi")} —`, ""));
   if (items.length && out.length + items.length <= 480) out.push(...items.map((i) => r(`${i.d ? `${i.d} ` : ""}${i.t} (${i.c})`, i.a)));
   else out.push(...total.expenses.map((e) => r(e.name, e.amount)));
+  const dir = debts?.director;
+  if (dir && (dir.rows.length || dir.opening !== 0)) {
+    const inn = directorSum(dir, "received"), used = directorSum(dir, "spent");
+    out.push(r(`— ${tr("Pesa ya Mkurugenzi (manunuzi)")} —`, ""), r(tr("Salio la mwanzo"), dir.opening));
+    if (out.length + dir.rows.length <= 490) out.push(...dir.rows.map((x) => r(`${x.d} ${x.kind === "received" ? tr("Imepokelewa") : tr("Imetumika")}: ${x.t}`, x.a)));
+    out.push(r(tr("Jumla iliyopokelewa"), inn), r(tr("Jumla iliyotumika"), used), r(tr("Salio lililobaki"), dir.opening + inn - used));
+  }
   return out.slice(0, 500);
 }
 
@@ -73,6 +82,7 @@ function ReportDocument({ meta, sections, debts, header, innerRef }: { meta: Met
   const perDept = useMemo(() => sections.length < 2 ? [] : sections.map((x) => ({ bk: x.bk, name: x.name, st: statementOf(summarize(x.rows), debts, x.bk) })), [sections, debts]);
 
   // Expenses exactly as entered; an old saved report without the list falls back to its category totals.
+  const director = debts?.director;
   const items = useMemo(() => {
     const list = sections.flatMap((x) => x.items ?? []).sort((p, q) => p.d.localeCompare(q.d) || p.t.localeCompare(q.t));
     return list.length ? list : total.expenses.map((e) => ({ bk: "", d: "", t: e.name, c: "", a: e.amount }));
@@ -180,6 +190,32 @@ function ReportDocument({ meta, sections, debts, header, innerRef }: { meta: Met
           </tbody>
         </table>
       </section>
+
+      {director && (director.rows.length > 0 || director.opening !== 0) && (
+        <section>
+          <h2 className={h2} style={{ color: INK }}>{tr("Pesa ya Mkurugenzi (manunuzi)")}</h2>
+          <p className="mb-1 text-[11px] text-neutral-500">{tr("Kumbukumbu tu: haimo kwenye mauzo, matumizi wala faida.")}</p>
+          <table className="w-full border-collapse">
+            <thead><tr>
+              <th className={`${head} text-left`} style={{ borderColor: INK }}>{tr("Tarehe")}</th>
+              <th className={`${head} text-left`} style={{ borderColor: INK }}>{tr("Maelezo")}</th>
+              <th className={`${head} text-right`} style={{ borderColor: INK }}>{tr("Imepokelewa")}</th>
+              <th className={`${head} text-right`} style={{ borderColor: INK }}>{tr("Imetumika")}</th>
+            </tr></thead>
+            <tbody>
+              <tr className="border-b border-neutral-200"><td className="px-2 py-1.5" colSpan={2}>{tr("Salio la mwanzo")}</td><td className={num}>{acct(director.opening, d)}</td><td className={num} /></tr>
+              {director.rows.map((r, n) => (
+                <tr key={n} className="border-b border-neutral-200">
+                  <td className="whitespace-nowrap px-2 py-1.5 text-neutral-600">{formatDate(r.d)}</td><td className="px-2 py-1.5">{r.t}</td>
+                  <td className={num}>{r.kind === "received" ? acct(r.a, d) : ""}</td><td className={num}>{r.kind === "spent" ? acct(r.a, d) : ""}</td>
+                </tr>
+              ))}
+              <tr className="border-t-2 border-neutral-800 font-bold"><td className="px-2 py-1.5" colSpan={2}>{tr("Jumla ya kipindi")}</td><td className={num}>{acct(directorSum(director, "received"), d)}</td><td className={num}>{acct(directorSum(director, "spent"), d)}</td></tr>
+              <tr className="font-bold"><td className="px-2 py-1.5" colSpan={3}>{tr("Salio lililobaki")}</td><td className={num}>{acct(director.opening + directorSum(director, "received") - directorSum(director, "spent"), d)}</td></tr>
+            </tbody>
+          </table>
+        </section>
+      )}
 
       {/* 3. Debts */}
       <section>
@@ -329,9 +365,11 @@ export default function PeriodReportPage() {
         }
         done++; setProgress((p) => ({ ...p, done }));
       }
+      const director = await convex.query(api.periodReport.directorMoney, { from, to, scope: effectiveScope });
       const r2 = (n: number) => Math.round(n * 100) / 100;
       const fix = (r: DebtRow): DebtRow => ({ ...r, amount: r2(r.amount), cost: r2(r.cost) });
       const debts: Debts = {
+        director,
         waiters: [...wMap.values()].map(fix).sort((x, y) => y.amount - x.amount),
         customers: [...cMap.values()].map(fix).sort((x, y) => y.amount - x.amount),
         waiterSales: [...sMap.values()].map((r) => ({ ...r, sales: r2(r.sales), cost: r2(r.cost) })),
