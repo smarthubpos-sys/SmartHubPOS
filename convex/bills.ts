@@ -1,6 +1,6 @@
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v, ConvexError } from "convex/values";
 import { canAccessRecord, canUseAccount, filterScoped, logAudit, requireActiveUser, requireManagerOrPermission, resolveWriteScope, scopedRows, requirePermission, visibleAccounts } from "./access";
 import { getSystemAccount, methodAccount, postSystemJournal, roundMoney } from "./ledger";
@@ -132,7 +132,15 @@ export const list = query({
   args: {},
   handler: async (ctx) => {
     const user = await requirePermission(ctx, "accounts.view", "accounts");
-    return (await scopedRows(ctx, user, "bills")).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    const bills = (await scopedRows(ctx, user, "bills")).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    // Which method(s) each expense was paid with, shown next to the paid amount.
+    const methods = new Map<string, Set<string>>();
+    const tenantId = user.tenantId;
+    if (tenantId) for (const p of await ctx.db.query("billPayments").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId)).collect()) {
+      if (p.voided) continue;
+      const set = methods.get(String(p.billId)) ?? new Set<string>(); set.add(p.method); methods.set(String(p.billId), set);
+    }
+    return bills.map((b) => ({ ...b, paidWith: [...(methods.get(String(b._id)) ?? [])] }));
   },
 });
 
@@ -147,7 +155,7 @@ export const payments = query({
 });
 
 export const create = mutation({
-  args: { vendor: v.string(), category: v.string(), expenseAccountId: v.optional(v.id("accounts")), billNumber: v.optional(v.string()), billDate: v.string(), dueDate: v.string(), amount: v.number(), notes: v.optional(v.string()) },
+  args: { vendor: v.string(), category: v.string(), expenseAccountId: v.optional(v.id("accounts")), billNumber: v.optional(v.string()), billDate: v.string(), dueDate: v.string(), amount: v.number(), notes: v.optional(v.string()), paidMethod: v.optional(v.string()), paidMethodId: v.optional(v.id("paymentMethods")) }, // paidMethod: already paid in full, out of this method
   handler: async (ctx, a) => {
     const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
     const scope = await resolveWriteScope(ctx, user);
@@ -167,32 +175,37 @@ export const create = mutation({
     const payable = await getSystemAccount(ctx, scope, "2100", "Accounts payable - bills", "liability");
     await postSystemJournal(ctx, { scope, userId: user._id, date: a.billDate, reference: `BILL-${String(id)}`, description: `Bill ${billNumber}: ${a.vendor.trim()}`, sourceType: "bill", sourceId: String(id), lines: [{ accountId: expense, debit: amount, credit: 0, description: category }, { accountId: payable, debit: 0, credit: amount, description: a.vendor.trim() }] });
     await logAudit(ctx, user, { action: "create_bill", module: "bills", referenceId: String(id), details: `${billNumber} ${amount}` });
+    // Saved and paid in one step: if the payment is refused, the expense is not saved either.
+    if (a.paidMethod) await payBill(ctx, user, { billId: id, amount, method: a.paidMethod, methodId: a.paidMethodId, paymentDate: a.billDate });
     return id;
   },
 });
 
+type PayArgs = { billId: Id<"bills">; amount: number; method: string; methodId?: Id<"paymentMethods">; paymentDate: string; reference?: string };
+/** One payment of an expense, out of the chosen method (cash, mobile money, bank). Shared by "pay" and by "paid now" on a new expense. */
+async function payBill(ctx: MutationCtx, user: Doc<"users">, a: PayArgs) {
+  const bill = await ctx.db.get("bills", a.billId);
+  if (!bill || !canAccessRecord(user, bill)) throw new ConvexError("Bili haipatikani.");
+  if (bill.status === "void") throw new ConvexError("Bili hii imebatilishwa.");
+  if (!a.methodId && !PAY[a.method]) throw new ConvexError("Njia ya malipo si sahihi.");
+  const chosen = a.methodId ? (await normaliseSplits(ctx, user, [{ method: a.method, methodId: a.methodId, amount: 1 }])).splits[0] : null; // validates the method belongs to this business and is active
+  const outstanding = roundMoney(bill.amount - bill.paidAmount);
+  const amount = roundMoney(a.amount);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > outstanding) throw new ConvexError("Malipo lazima yawe zaidi ya sifuri na yasizidi deni.");
+  const scope = { tenantId: bill.tenantId, branchId: bill.branchId };
+  const paymentId = await ctx.db.insert("billPayments", { ...scope, billId: a.billId, paymentDate: a.paymentDate, amount, method: chosen?.method ?? a.method, methodId: chosen?.methodId, reference: a.reference, createdBy: user._id });
+  const paid = roundMoney(bill.paidAmount + amount);
+  await ctx.db.patch("bills", a.billId, { paidAmount: paid, status: paid >= bill.amount ? "paid" : "partial" });
+  const payable = await getSystemAccount(ctx, scope, "2100", "Accounts payable - bills", "liability");
+  const cash = await methodAccount(ctx, scope, { methodId: chosen?.methodId, method: a.method }); // paid out of the chosen method's own account
+  await postSystemJournal(ctx, { scope, userId: user._id, date: a.paymentDate, reference: `BILLPAY-${String(paymentId)}`, description: `Bill payment ${bill.billNumber}`, sourceType: "bill_payment", sourceId: String(paymentId), lines: [{ accountId: payable, debit: amount, credit: 0 }, { accountId: cash, debit: 0, credit: amount }] });
+  await logAudit(ctx, user, { action: "pay_bill", module: "bills", referenceId: String(a.billId), details: `${bill.billNumber} ${amount}` });
+  return paymentId;
+}
+
 export const pay = mutation({
   args: { billId: v.id("bills"), amount: v.number(), method: v.string(), methodId: v.optional(v.id("paymentMethods")), paymentDate: v.string(), reference: v.optional(v.string()) },
-  handler: async (ctx, a) => {
-    const user = await requireManagerOrPermission(ctx, "accounts.manage", "accounts");
-    const bill = await ctx.db.get("bills", a.billId);
-    if (!bill || !canAccessRecord(user, bill)) throw new ConvexError("Bili haipatikani.");
-    if (bill.status === "void") throw new ConvexError("Bili hii imebatilishwa.");
-    if (!a.methodId && !PAY[a.method]) throw new ConvexError("Njia ya malipo si sahihi.");
-    const chosen = a.methodId ? (await normaliseSplits(ctx, user, [{ method: a.method, methodId: a.methodId, amount: 1 }])).splits[0] : null; // validates the method belongs to this business and is active
-    const outstanding = roundMoney(bill.amount - bill.paidAmount);
-    const amount = roundMoney(a.amount);
-    if (!Number.isFinite(amount) || amount <= 0 || amount > outstanding) throw new ConvexError("Malipo lazima yawe zaidi ya sifuri na yasizidi deni.");
-    const scope = { tenantId: bill.tenantId, branchId: bill.branchId };
-    const paymentId = await ctx.db.insert("billPayments", { ...scope, billId: a.billId, paymentDate: a.paymentDate, amount, method: chosen?.method ?? a.method, methodId: chosen?.methodId, reference: a.reference, createdBy: user._id });
-    const paid = roundMoney(bill.paidAmount + amount);
-    await ctx.db.patch("bills", a.billId, { paidAmount: paid, status: paid >= bill.amount ? "paid" : "partial" });
-    const payable = await getSystemAccount(ctx, scope, "2100", "Accounts payable - bills", "liability");
-    const cash = await methodAccount(ctx, scope, { methodId: chosen?.methodId, method: a.method }); // paid out of the chosen method's own account
-    await postSystemJournal(ctx, { scope, userId: user._id, date: a.paymentDate, reference: `BILLPAY-${String(paymentId)}`, description: `Bill payment ${bill.billNumber}`, sourceType: "bill_payment", sourceId: String(paymentId), lines: [{ accountId: payable, debit: amount, credit: 0 }, { accountId: cash, debit: 0, credit: amount }] });
-    await logAudit(ctx, user, { action: "pay_bill", module: "bills", referenceId: String(a.billId), details: `${bill.billNumber} ${amount}` });
-    return paymentId;
-  },
+  handler: async (ctx, a) => await payBill(ctx, await requireManagerOrPermission(ctx, "accounts.manage", "accounts"), a),
 });
 
 /** UNPAY an expense payment (paid by mistake / wrong bill): the money goes back to the method it left, the bill owes it again. Nothing is erased. */

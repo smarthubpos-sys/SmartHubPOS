@@ -13,7 +13,7 @@ import { printElement } from "@/lib/print-area.ts";
 import { downloadPeriodReportExcel } from "@/lib/period-report-excel.ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu.tsx";
 import { scrollAppToTop } from "@/lib/app-scroll.ts";
-import { chunkRange, halve, periodRange, repaidTotal, statementOf, sumSections, summarize, type DebtRow, type DebtsData, type DirectorData, type ExpenseItem, type Period, type Row, type Statement, type WaiterSalesRow } from "@/convex/reportCore.ts";
+import { chunkRange, halve, methodBalances, periodRange, repaidTotal, statementOf, sumSections, summarize, type DebtRow, type DebtsData, type DirectorData, type ExpenseItem, type Period, type Row, type Statement, type WaiterSalesRow } from "@/convex/reportCore.ts";
 import { toast } from "sonner";
 
 type Section = { bk: string; name: string; rows: Row[]; items?: ExpenseItem[] };
@@ -47,6 +47,7 @@ function mailRowsOf(sections: Section[], debts: Debts | null): MailRow[] {
     for (const x of ss.methods) m.set(x.method, Math.round(((m.get(x.method) ?? 0) + x.amount) * 100) / 100);
     const list = [...m.entries()].filter(([, v]) => Math.abs(v) >= 0.005).sort((p, q) => q[1] - p[1]);
     out.push(r(`— ${tr("Pesa Zilizopokelewa")} —`, ""), ...list.map(([k, v]) => r(k, v)), r(tr("Jumla iliyopokelewa"), Math.round(list.reduce((n, [, v]) => n + v, 0) * 100) / 100));
+    if (ss.paidOut?.length) out.push(r(`— ${tr("Baada ya matumizi yaliyolipwa")} —`, ""), ...methodBalances(ss.methods, ss.paidOut).flatMap((b) => [r(`${b.method}: ${tr("Matumizi yaliyolipwa")}`, b.paid), r(`${b.method}: ${tr("Iliyobaki")}`, b.left)]));
   }
   const debtRows = [...(debts?.waiters ?? []), ...(debts?.customers ?? [])];
   if (debtRows.length) out.push(r(`— ${tr("MADENI")} —`, ""), ...debtRows.slice(0, 60).map((x) => r(x.name, x.amount)));
@@ -103,6 +104,9 @@ function ReportDocument({ meta, sections, debts, header, innerRef }: { meta: Met
   }, [staff]);
   const staffSalesTotal = useMemo(() => Math.round((staff?.sales ?? []).reduce((n, r) => n + r.amount, 0) * 100) / 100, [staff]);
   const staffReceived = useMemo(() => Math.round(staffMethods.reduce((n, [, v]) => n + v, 0) * 100) / 100, [staffMethods]);
+  // Expenses already paid, per method: what is left in cash / mobile money / bank is received minus these.
+  const paidRows = staff?.paidOut ?? [];
+  const balances = methodBalances(staff?.methods ?? [], paidRows);
   const channelBoxes: Array<[string, number]> = staff ? staffMethods.map(([m, v]) => [m, v] as [string, number]) : [["CASH", total.channels.cash], ["LIPA", total.channels.lipa], ["BANK", total.channels.bank], ...(Math.abs(total.channels.other) >= 0.005 ? [[tr("NYINGINE"), total.channels.other] as [string, number]] : [])];
   const big = (label: string, value: number, tone = "") => (
     <div className="border-t-2 pt-2" style={{ borderColor: INK }}>
@@ -245,7 +249,16 @@ function ReportDocument({ meta, sections, debts, header, innerRef }: { meta: Met
       {/* 4. Money received */}
       <section>
         <h2 className={h2} style={{ color: INK }}>4. {tr("Pesa Zilizopokelewa")}</h2>
-        <div className={`grid gap-x-5 gap-y-3 ${channelBoxes.length > 3 ? "grid-cols-4" : "grid-cols-3"}`}>
+        {paidRows.length > 0 && (
+          <table className="w-full text-left text-xs">
+            <thead><tr className="border-b border-neutral-400 text-[10px] uppercase tracking-[0.12em] text-neutral-500"><th className="py-1">{tr("Njia ya malipo")}</th><th className="py-1 text-right">{tr("Iliyopokelewa")}</th><th className="py-1 text-right">{tr("Matumizi yaliyolipwa")}</th><th className="py-1 text-right">{tr("Iliyobaki")}</th></tr></thead>
+            <tbody>
+              {balances.map((b) => <tr key={b.method} className="border-b border-neutral-200"><td className="py-1 font-semibold uppercase">{b.method}</td><td className="py-1 text-right tabular-nums">{acct(b.received, d)}</td><td className="py-1 text-right tabular-nums">{acct(b.paid, d)}</td><td className="py-1 text-right font-bold tabular-nums">{acct(b.left, d)}</td></tr>)}
+              <tr className="font-bold"><td className="py-1">{tr("Jumla")}</td><td className="py-1 text-right tabular-nums">{acct(balances.reduce((n, b) => n + b.received, 0), d)}</td><td className="py-1 text-right tabular-nums">{acct(balances.reduce((n, b) => n + b.paid, 0), d)}</td><td className="py-1 text-right tabular-nums">{acct(balances.reduce((n, b) => n + b.left, 0), d)}</td></tr>
+            </tbody>
+          </table>
+        )}
+        <div className={`${paidRows.length > 0 ? "hidden" : "grid"} gap-x-5 gap-y-3 ${channelBoxes.length > 3 ? "grid-cols-4" : "grid-cols-3"}`}>
           {channelBoxes.map(([label, value]) => (
             <div key={label} className="border-t border-neutral-300 pt-2"><p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-neutral-500">{label}</p><p className="mt-0.5 text-base font-bold tabular-nums">{acct(value, d)}</p></div>
           ))}
@@ -335,7 +348,7 @@ export default function PeriodReportPage() {
       const itemsBy = new Map<string, ExpenseItem[]>();
       const wMap = new Map<string, DebtRow>(), cMap = new Map<string, DebtRow>(), sMap = new Map<string, WaiterSalesRow>(), rMap = new Map<string, number>();
       const addDebt = (m: Map<string, DebtRow>, r: DebtRow) => { const k = `${r.bk}|${r.name}`; const c = m.get(k); if (c) { c.orders += r.orders; c.amount += r.amount; c.cost += r.cost; } else m.set(k, { ...r }); };
-      const ssSales = new Map<string, number>(), ssMethods = new Map<string, { bk: string; method: string; amount: number }>();
+      const ssSales = new Map<string, number>(), ssMethods = new Map<string, { bk: string; method: string; amount: number }>(), ssPaid = new Map<string, { bk: string; method: string; amount: number }>();
       let done = 0;
       while (queue.length) {
         const piece = queue.shift()!;
@@ -355,6 +368,7 @@ export default function PeriodReportPage() {
         for (const r of dres?.repaid ?? []) rMap.set(r.bk, (rMap.get(r.bk) ?? 0) + r.amount);
         for (const r of sres?.sales ?? []) ssSales.set(r.bk, (ssSales.get(r.bk) ?? 0) + r.amount);
         for (const r of sres?.methods ?? []) { const k = `${r.bk}|${r.method}`; const c = ssMethods.get(k); if (c) c.amount += r.amount; else ssMethods.set(k, { ...r }); }
+        for (const r of sres?.paidOut ?? []) { const k = `${r.bk}|${r.method}`; const c = ssPaid.get(k); if (c) c.amount += r.amount; else ssPaid.set(k, { ...r }); }
         for (const s of res.sections) {
           let acc = byBranch.get(s.bk); if (!acc) { acc = new Map(); byBranch.set(s.bk, acc); }
           for (const r of s.rows) {
@@ -374,7 +388,7 @@ export default function PeriodReportPage() {
         customers: [...cMap.values()].map(fix).sort((x, y) => y.amount - x.amount),
         waiterSales: [...sMap.values()].map((r) => ({ ...r, sales: r2(r.sales), cost: r2(r.cost) })),
         repaid: [...rMap.entries()].map(([bk, amount]) => ({ bk, amount: r2(amount) })),
-        staffSales: { sales: [...ssSales.entries()].map(([bk, amount]) => ({ bk, amount: r2(amount) })), methods: [...ssMethods.values()].map((r) => ({ ...r, amount: r2(r.amount) })) },
+        staffSales: { sales: [...ssSales.entries()].map(([bk, amount]) => ({ bk, amount: r2(amount) })), methods: [...ssMethods.values()].map((r) => ({ ...r, amount: r2(r.amount) })), paidOut: [...ssPaid.values()].map((r) => ({ ...r, amount: r2(r.amount) })) },
       };
       // One section per department (all of them, even those with no activity, so the report always shows every department asked for).
       const wanted = effectiveScope === "all" ? [...departments.map((x) => x.id), ...(byBranch.has("none") ? ["none"] : [])] : [effectiveScope];

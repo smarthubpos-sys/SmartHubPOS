@@ -7,7 +7,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessRecord, filterScoped, logAudit, normalizeRole, requireActiveUser, resolveWriteScope, requirePermission, scopedRows } from "./access";
 import { allocateSellingPointInvoiceNo, deductStockOnce, removeStockTakeOrder } from "./waiterOrders";
 import { orderHasPayment } from "./waiterRefund";
-import { splitShortage } from "./shortageSplit";
+import { shortageCharges, splitByAmount, splitShortage } from "./shortageSplit";
 import { assertDate, assertFinite, getSystemAccount, postSystemJournal, roundMoney } from "./ledger";
 const validQty = (n: number) => Number.isFinite(n) && n >= 0;
 export const listMovements = query({ args: { productId: v.optional(v.id("products")) }, handler: async (ctx, args) => { const user = await requirePermission(ctx, "stock.view", "stock");
@@ -57,16 +57,18 @@ export const adjust = mutation({
 
 const MAX_TAKE_LINES = 400; // each line writes ~5 documents; stays far below the per-mutation write limit
 const MAX_SHORTAGE_STAFF = 12;
-const takeShare = v.object({ userId: v.id("users"), weight: v.optional(v.number()) }); // weight = this person's part of the shortage (1 each = an even split)
+const takeShare = v.object({ userId: v.id("users"), weight: v.optional(v.number()), amount: v.optional(v.number()) }); // weight = part of the shortage (1 each = even split); amount = the exact money this person is charged
 const takeArgs = {
   adjustmentDate: v.string(), reason: v.string(),
   lines: v.array(v.object({ productId: v.id("products"), counted: v.number() })),
   sellShortageTo: v.optional(v.id("users")), // one person (kept for older callers)
   sellShortageSplit: v.optional(v.array(takeShare)), // two or more people: the shortage is shared between them
+  offsetOverage: v.optional(v.boolean()), // the value of what was found EXTRA (selling price) is taken off the money charged for the shortage
 };
 type TakeInput = {
   adjustmentDate: string; reason: string; lines: Array<{ productId: Id<"products">; counted: number }>;
-  sellShortageTo?: Id<"users">; sellShortageSplit?: Array<{ userId: Id<"users">; weight?: number }>;
+  sellShortageTo?: Id<"users">; sellShortageSplit?: Array<{ userId: Id<"users">; weight?: number; amount?: number }>;
+  offsetOverage?: boolean;
 };
 const TAKE_REF = /^ST-(\d{4})(\d{2})(\d{2})-[A-Z0-9]{1,8}$/;
 const takeDateOf = (reference: string) => { const m = TAKE_REF.exec(reference); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; };
@@ -113,7 +115,7 @@ async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustS
   const soldLines: Array<{ productId: Id<"products">; productName: string; qty: number; unitPrice: number; lineTotal: number }> = [];
   const rawShares = a.sellShortageSplit?.length ? a.sellShortageSplit : a.sellShortageTo ? [{ userId: a.sellShortageTo, weight: 1 }] : [];
   if (rawShares.length > MAX_SHORTAGE_STAFF) throw new ConvexError(`Upungufu unaweza kugawiwa watu wasiozidi ${MAX_SHORTAGE_STAFF}.`);
-  const sellers: Array<{ user: Doc<"users">; weight: number }> = [];
+  const sellers: Array<{ user: Doc<"users">; weight: number; amount?: number }> = [];
   if (rawShares.length) {
     await requirePermission(ctx, "waiterOrders.manage", "waiterOrders");
     const chosen = new Set<string>();
@@ -124,7 +126,7 @@ async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustS
       if (!Number.isFinite(weight) || weight <= 0) throw new ConvexError("Sehemu ya kila mtu wa kugawiwa upungufu lazima iwe zaidi ya sifuri.");
       const u = await ctx.db.get("users", s.userId);
       if (!u || u.tenantId !== scope.tenantId || u.isActive === false || ["super_admin", "superadmin"].includes(normalizeRole(u.role))) throw new ConvexError("Mtumiaji aliyechaguliwa hayupo kwenye biashara hii.");
-      sellers.push({ user: u, weight });
+      sellers.push({ user: u, weight, amount: s.amount });
     }
   }
   // Stock on the stock-take date = today's quantity minus everything that moved AFTER that date (same basis as the Closing Stock report).
@@ -134,13 +136,32 @@ async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustS
     const after = await ctx.db.query("stockMovements").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId).gt("movementDate", a.adjustmentDate)).collect();
     for (const m of after) later.set(String(m.productId), (later.get(String(m.productId)) ?? 0) + m.qtyIn - m.qtyOut);
   }
+  // The money for the shortage is worked out first, because the extra items (which may come later in the list) reduce it.
+  const counts: Array<{ l: TakeInput["lines"][number]; p: Doc<"products">; systemQty: number }> = [];
+  let grossShortage = 0, extraValue = 0;
   for (const l of a.lines) {
     const p = await ctx.db.get("products", l.productId);
     if (!p || !canAccessRecord(user, p)) throw new ConvexError("Bidhaa haipatikani kwenye branch yako.");
     if (isMenuItem(p)) { unchanged++; continue; } // a menu item has no quantity to count
     const systemQty = Math.round((p.currentQty - (later.get(String(p._id)) ?? 0)) * 1e8) / 1e8;
     if (Math.round((l.counted - systemQty) * 1e8) === 0) { unchanged++; continue; }
-    if (sellers.length && l.counted < systemQty) {
+    counts.push({ l, p, systemQty });
+    const price = Number.isFinite(p.sellingPrice) && p.sellingPrice > 0 ? p.sellingPrice : 0;
+    const value = roundMoney(Math.round(Math.abs(l.counted - systemQty) * 1e8) / 1e8 * price);
+    if (l.counted < systemQty) grossShortage = roundMoney(grossShortage + value); else extraValue = roundMoney(extraValue + value);
+  }
+  const charge = roundMoney(Math.max(0, grossShortage - (a.offsetOverage ? extraValue : 0)));
+  // When the extra items cover the whole shortage nobody is charged: the shortage is only corrected in stock.
+  const covered = !!a.offsetOverage && grossShortage > 0 && charge <= 0;
+  const selling = sellers.length > 0 && !covered;
+  const byAmount = selling && sellers.some((s) => s.amount !== undefined);
+  if (byAmount && grossShortage > 0) {
+    if (sellers.some((s) => s.amount === undefined || !Number.isFinite(s.amount) || s.amount <= 0)) throw new ConvexError("Weka kiasi cha kila mtu (zaidi ya sifuri).");
+    const typed = roundMoney(sellers.reduce((n, s) => n + s.amount!, 0));
+    if (Math.abs(typed - charge) >= 1) throw new ConvexError(`Jumla ya kiasi cha watu (${typed}) lazima iwe sawa na deni la upungufu (${charge}).`);
+  }
+  for (const { l, p, systemQty } of counts) {
+    if (selling && l.counted < systemQty) {
       const qty = Math.round((systemQty - l.counted) * 1e8) / 1e8;
       if (!Number.isFinite(p.sellingPrice) || p.sellingPrice <= 0) throw new ConvexError(`Bei ya kuuzia ya ${p.name} haijawekwa; weka bei kwanza kabla ya kuuza upungufu.`);
       soldLines.push({ productId: p._id, productName: p.name, qty, unitPrice: p.sellingPrice, lineTotal: roundMoney(qty * p.sellingPrice) });
@@ -153,12 +174,19 @@ async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustS
     if (r.delta < 0) shortageValue += r.value; else overageValue += r.value;
   }
   const sales: Array<{ userId: Id<"users">; name: string; invoiceNo: string; total: number }> = [];
-  if (sellers.length && soldLines.length) {
+  if (selling && soldLines.length) {
     const now = new Date().toISOString();
-    const parts = splitShortage(soldLines.map((l) => l.qty), sellers.map((s) => s.weight)); // parts[line][person]
+    const qtys = soldLines.map((l) => l.qty);
+    // parts[line][person]. With typed amounts every product is shared in the same proportion as the money, so each order comes to exactly what was typed.
+    const parts = byAmount ? splitByAmount(qtys, sellers.map((s) => s.amount!)) : splitShortage(qtys, sellers.map((s) => s.weight));
+    const gross = sellers.map((_, i) => roundMoney(soldLines.reduce((n, l, li) => n + roundMoney(parts[li][i] * l.unitPrice), 0)));
+    const totals = shortageCharges(gross, charge, byAmount ? sellers.map((s) => s.amount!) : undefined);
     for (let i = 0; i < sellers.length; i++) {
       const seller = sellers[i].user;
-      const mine = soldLines.flatMap((l, li) => parts[li][i] > 1e-9 ? [{ productId: l.productId, productName: l.productName, qty: parts[li][i], unitPrice: l.unitPrice, lineTotal: roundMoney(parts[li][i] * l.unitPrice) }] : []);
+      const own = soldLines.flatMap((l, li) => parts[li][i] > 1e-9 ? [{ productId: l.productId, productName: l.productName, qty: parts[li][i], unitPrice: l.unitPrice, lineTotal: roundMoney(parts[li][i] * l.unitPrice) }] : []);
+      // What is taken off (the extra items) is shown as a discount on the lines, so every report adds up the same money.
+      const targets = shortageCharges(own.map((x) => x.lineTotal), totals[i]);
+      const mine = own.map((x, j) => { const discount = roundMoney(x.lineTotal - targets[j]); return { ...x, ...(discount > 0 ? { discount } : {}), lineTotal: targets[j] }; });
       if (!mine.length) continue; // a person whose part came to less than one unit gets no order
       const invoiceNo = await allocateSellingPointInvoiceNo(ctx, user, scope.tenantId!);
       const total = roundMoney(mine.reduce((n, x) => n + x.lineTotal, 0));
@@ -175,7 +203,7 @@ async function runStockTake(ctx: MutationCtx, user: Doc<"users">, scope: AdjustS
     }
   }
   const soldTotal = roundMoney(sales.reduce((n, x) => n + x.total, 0));
-  return { reference, adjusted, unchanged, shortageValue: roundMoney(shortageValue), overageValue: roundMoney(overageValue), soldInvoiceNo: sales[0]?.invoiceNo, soldTotal, soldCount: soldLines.length, sales };
+  return { reference, adjusted, unchanged, shortageValue: roundMoney(shortageValue), overageValue: roundMoney(overageValue), offsetValue: selling || covered ? roundMoney(grossShortage - charge) : 0, soldInvoiceNo: sales[0]?.invoiceNo, soldTotal, soldCount: soldLines.length, sales };
 }
 
 /** STOCK TAKE: the counted quantities of many products are saved at once; the whole take is refused (nothing saved) when any line is invalid. */
@@ -288,6 +316,8 @@ export const stockTakeDetail = query({
       reference, date, reason: reasonRow || reference,
       lines: [...counted].map(([productId, c]) => ({ productId: productId as Id<"products">, productName: names.get(productId) ?? "", counted: c })),
       restore: [...restore].map(([productId, add]) => ({ productId: productId as Id<"products">, add: Math.round(add * 1e8) / 1e8 })),
+      offsetOverage: orders.some((o) => o.lines.some((l) => (l.discount ?? 0) > 0)),
+      hasOverage: live.some((x) => x.adjustmentQty > 0),
       shares: orders.map((o) => ({ userId: o.waiterId, name: o.waiterName, total: o.total, invoiceNo: o.invoiceNo ?? "", locked: !!(o.assignedInvoiceId || orderHasPayment(o)) })),
     };
   },

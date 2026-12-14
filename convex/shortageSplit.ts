@@ -33,3 +33,23 @@ export function splitQty(qty: number, weights: number[], rotate = 0): number[] {
 export function splitShortage(qtys: number[], weights: number[]): number[][] {
   return qtys.map((q, li) => splitQty(q, weights, li));
 }
+
+/** Shares each product in proportion to the money typed for each person (fractions allowed); the last person takes the rounding rest. */
+export function splitByAmount(qtys: number[], amounts: number[]): number[][] {
+  const total = amounts.reduce((a, b) => a + b, 0);
+  return qtys.map((q) => {
+    const out = amounts.slice(0, -1).map((a) => r8((q * a) / total));
+    return [...out, r8(q - out.reduce((a, b) => a + b, 0))];
+  });
+}
+
+/** The money charged per part: `charge` shared in proportion to the full (gross) values, or the typed amounts. Always adds up to `charge`. */
+export function shortageCharges(gross: number[], charge: number, typed?: number[]): number[] {
+  const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const full = gross.reduce((a, b) => a + b, 0);
+  const base = typed ?? gross.map((g) => (full > 0 ? (g * charge) / full : 0));
+  const out = base.map(r2);
+  const last = gross.reduce((k, g, i) => (g > 0 ? i : k), 0); // whoever has something takes the rounding rest
+  out[last] = r2(charge - out.reduce((a, b, i) => (i === last ? a : a + b), 0));
+  return out;
+}

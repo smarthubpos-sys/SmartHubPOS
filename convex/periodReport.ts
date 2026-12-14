@@ -219,7 +219,8 @@ export const staffSales = query({
     if (!isDate(a.from) || !isDate(a.to) || a.to < a.from) throw new ConvexError("Tarehe za ripoti si sahihi.");
     const sc = await reportScope(ctx, user, a.scope);
     const sales: Array<{ bk: string; amount: number }> = [], methods: Array<{ bk: string; method: string; amount: number }> = [];
-    if (!sc.tenantId) return { sales, methods, truncated: false };
+    const paidOut: Array<{ bk: string; method: string; amount: number }> = []; // expenses (bills) PAID in the period, per method
+    if (!sc.tenantId) return { sales, methods, paidOut, truncated: false };
     const tenantId = sc.tenantId;
     let truncated = false;
     const salesBy = new Map<string, number>(), methodBy = new Map<string, { bk: string; method: string; amount: number }>();
@@ -247,9 +248,19 @@ export const staffSales = query({
     if (cols.length > MAX_DEBT_ORDERS) truncated = true;
     for (const c of cols.slice(0, MAX_DEBT_ORDERS)) { if (keep(bkey(c.branchId))) for (const sp of c.splits) addMethod(bkey(c.branchId), sp.method, sp.amount); }
 
+    const billPays = await ctx.db.query("billPayments").withIndex("by_tenant_date", (q) => q.eq("tenantId", tenantId).gte("paymentDate", a.from).lte("paymentDate", a.to)).take(MAX_DEBT_ORDERS + 1);
+    if (billPays.length > MAX_DEBT_ORDERS) truncated = true;
+    const paidBy = new Map<string, { bk: string; method: string; amount: number }>();
+    for (const p of billPays.slice(0, MAX_DEBT_ORDERS)) {
+      if (p.voided || !keep(bkey(p.branchId))) continue;
+      const k = `${bkey(p.branchId)}|${p.method}`; const c = paidBy.get(k) ?? { bk: bkey(p.branchId), method: p.method, amount: 0 };
+      c.amount = round2(c.amount + p.amount); paidBy.set(k, c);
+    }
+
     sales.push(...[...salesBy.entries()].map(([bk, amount]) => ({ bk, amount })));
     methods.push(...methodBy.values());
-    return { sales, methods, truncated };
+    paidOut.push(...paidBy.values());
+    return { sales, methods, paidOut, truncated };
   },
 });
 
@@ -288,7 +299,7 @@ const directorValidator = v.object({ opening: v.number(), rows: v.array(v.object
 const itemValidator = v.object({ bk: v.string(), d: v.string(), t: v.string(), c: v.string(), a: v.number() });
 const debtValidator = v.object({ bk: v.string(), name: v.string(), orders: v.number(), amount: v.number(), cost: v.number() });
 const sectionValidator = v.object({ bk: v.string(), name: v.string(), rows: v.array(v.object({ g: v.string(), k: v.string(), label: v.string(), a: v.number(), b: v.number(), c: v.number() })), items: v.optional(v.array(itemValidator)) });
-const debtsValidator = v.object({ director: v.optional(directorValidator), waiters: v.array(debtValidator), customers: v.array(debtValidator), waiterSales: v.optional(v.array(v.object({ bk: v.string(), orders: v.number(), sales: v.number(), cost: v.number() }))), repaid: v.optional(v.array(v.object({ bk: v.string(), amount: v.number() }))), staffSales: v.optional(v.object({ sales: v.array(v.object({ bk: v.string(), amount: v.number() })), methods: v.array(v.object({ bk: v.string(), method: v.string(), amount: v.number() })) })) });
+const debtsValidator = v.object({ director: v.optional(directorValidator), waiters: v.array(debtValidator), customers: v.array(debtValidator), waiterSales: v.optional(v.array(v.object({ bk: v.string(), orders: v.number(), sales: v.number(), cost: v.number() }))), repaid: v.optional(v.array(v.object({ bk: v.string(), amount: v.number() }))), staffSales: v.optional(v.object({ sales: v.array(v.object({ bk: v.string(), amount: v.number() })), methods: v.array(v.object({ bk: v.string(), method: v.string(), amount: v.number() })), paidOut: v.optional(v.array(v.object({ bk: v.string(), method: v.string(), amount: v.number() }))) })) });
 
 /**
  * Puts a report in the history. One line per report (same kind, dates and department): generating or saving it again updates that line instead of adding another.

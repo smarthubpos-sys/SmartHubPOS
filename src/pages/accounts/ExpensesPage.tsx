@@ -43,7 +43,7 @@ export default function ExpensesPage() {
   const [editId, setEditId] = useState<Id<"bills"> | null>(null); // set while a saved bill is being edited
   const [addingCat, setAddingCat] = useState(false);
   const [newCat, setNewCat] = useState("");
-  const blank = { vendor: "", category: "", accountId: "", billNumber: "", billDate: today, dueDate: localDate(14), amount: "", notes: "" };
+  const blank = { vendor: "", category: "", accountId: "", billNumber: "", billDate: today, dueDate: localDate(14), amount: "", notes: "", paid: "" }; // paid: "" = not chosen yet, "later" = still owed, else the method it was paid with
   const [f, setF] = useState(blank);
   const [p, setP] = useState({ amount: "", method: "cash", date: today, reference: "" });
   const payments = useQuery(api.bills.payments, payFor ? { billId: payFor } : "skip");
@@ -113,10 +113,17 @@ export default function ExpensesPage() {
             <FormField label={tr("Tarehe ya bili")}><Input type="date" value={f.billDate} onChange={(e) => setF({ ...f, billDate: e.target.value })} /></FormField>
             <FormField label={tr("Tarehe ya mwisho kulipa")}><Input type="date" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} /></FormField>
             <FormField label={tr("Kiasi")}><Input type="number" min="0" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></FormField>
+            {!editId && <FormField label={tr("Imelipwa kwa")}>
+              <SelectBox value={f.paid} onChange={(e) => setF({ ...f, paid: e.target.value })}>
+                <option value="">{tr("Chagua njia ya malipo...")}</option>
+                {methods.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                <option value="later">{tr("Bado haijalipwa (deni)")}</option>
+              </SelectBox>
+            </FormField>}
             <FormField label={tr("Maelezo (hiari)")} className="md:col-span-3"><Input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></FormField>
           </div>
           <div className="mt-3 flex gap-2">
-            <Button disabled={busy || !f.vendor.trim() || !f.amount || (!f.accountId && !(editId && f.category))} onClick={async () => { const body = { vendor: f.vendor, category: f.category || "other", expenseAccountId: f.accountId ? (f.accountId as Id<"accounts">) : undefined, billNumber: f.billNumber || undefined, billDate: f.billDate, dueDate: f.dueDate, amount: Number(f.amount), notes: f.notes || undefined }; const ok = await run(() => editId ? update({ billId: editId, ...body }) : create(body)); if (ok) { setF(blank); setEditId(null); setShowForm(false); } }}>{editId ? tr("Hifadhi mabadiliko") : tr("Hifadhi bili")}</Button>
+            <Button disabled={busy || !f.vendor.trim() || !f.amount || (!f.accountId && !(editId && f.category)) || (!editId && !f.paid)} onClick={async () => { const body = { vendor: f.vendor, category: f.category || "other", expenseAccountId: f.accountId ? (f.accountId as Id<"accounts">) : undefined, billNumber: f.billNumber || undefined, billDate: f.billDate, dueDate: f.dueDate, amount: Number(f.amount), notes: f.notes || undefined }; const ok = await run(() => editId ? update({ billId: editId, ...body }) : create(f.paid === "later" ? body : { ...body, paidMethod: methodArgs(methods, f.paid).method, paidMethodId: methodArgs(methods, f.paid).methodId })); if (ok) { setF(blank); setEditId(null); setShowForm(false); } }}>{editId ? tr("Hifadhi mabadiliko") : tr("Hifadhi bili")}</Button>
             <Button variant="outline" onClick={() => { setShowForm(false); setEditId(null); setF(blank); }}>{tr("Cancel")}</Button>
           </div>
         </Panel>
@@ -150,10 +157,10 @@ export default function ExpensesPage() {
             {shown.map((b) => (
               <tr key={b._id}>
                 <td className="whitespace-nowrap font-medium">{b.billNumber}</td><td>{b.vendor}{b.notes && <div className="max-w-xs whitespace-normal text-xs text-muted-foreground">{b.notes}</div>}</td><td>{catLabel(b.category)}</td>
-                <td className="whitespace-nowrap">{formatDate(b.dueDate)}</td><td className="whitespace-nowrap">{money(b.amount)}</td><td className="whitespace-nowrap">{money(b.paidAmount)}</td>
+                <td className="whitespace-nowrap">{formatDate(b.dueDate)}</td><td className="whitespace-nowrap">{money(b.amount)}</td><td className="whitespace-nowrap">{money(b.paidAmount)}{(b.paidWith?.length ?? 0) > 0 && <div className="text-xs text-muted-foreground">{b.paidWith!.map(methodLabel).join(", ")}</div>}</td>
                 <td>{pill(status(b))}</td>
                 <td className="whitespace-nowrap text-right">
-                  {b.status !== "void" && <Button size="sm" variant="outline" disabled={busy} onClick={() => { setEditId(b._id); setF({ vendor: b.vendor, category: b.category, accountId: b.expenseAccountId ? String(b.expenseAccountId) : "", billNumber: b.billNumber, billDate: b.billDate, dueDate: b.dueDate, amount: String(b.amount), notes: b.notes ?? "" }); setShowForm(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}>{tr("Hariri")}</Button>}
+                  {b.status !== "void" && <Button size="sm" variant="outline" disabled={busy} onClick={() => { setEditId(b._id); setF({ paid: "", vendor: b.vendor, category: b.category, accountId: b.expenseAccountId ? String(b.expenseAccountId) : "", billNumber: b.billNumber, billDate: b.billDate, dueDate: b.dueDate, amount: String(b.amount), notes: b.notes ?? "" }); setShowForm(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}>{tr("Hariri")}</Button>}
                   {["unpaid", "partial"].includes(b.status) && !b.approvedAt && rights?.canApprove && <Button size="sm" disabled={busy} onClick={() => { if (window.confirm(tr("Idhinisha matumizi haya? Hali yake itakuwa Imeidhinishwa na itabaki kwenye orodha."))) void run(() => approve({ billId: b._id }), tr("Matumizi yameidhinishwa.")); }}>{tr("Idhinisha")}</Button>}
                   {b.status === "unpaid" && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => { if (window.confirm(tr("Batilisha bili hii?"))) void run(() => voidBill({ billId: b._id }), tr("Bili imebatilishwa.")); }}>{tr("Batilisha")}</Button>}
                 </td>

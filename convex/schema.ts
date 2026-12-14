@@ -960,7 +960,7 @@ export default defineSchema({
     reference: v.optional(v.string()),
     voided: v.optional(v.boolean()), // payment taken back (unpaid): kept for history, no longer counts as paid
     createdBy: v.id("users"),
-  }) .index("by_scope", ["tenantId", "branchId"]).index("by_bill", ["billId"]),
+  }) .index("by_scope", ["tenantId", "branchId"]).index("by_bill", ["billId"]).index("by_tenant_date", ["tenantId", "paymentDate"]),
 
   // ── HR ──
   leaveRequests: defineTable({

@@ -79,6 +79,9 @@ export function StockTakeScreen() {
   const [editRef, setEditRef] = useState<string | null>(null);
   const [weights, setWeights] = useState<Record<string, string>>({}); // each chosen person's part of the shortage (1 = equal)
   const [staffFilter, setStaffFilter] = useState("");
+  const [offset, setOffset] = useState(true); // take the value of the extra items off what is charged for the shortage
+  const [byAmount, setByAmount] = useState(false); // type the money for each person instead of parts
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
   const takes = useQuery(api.inventory.stockTakeList, { startDate: appliedStart, endDate: appliedEnd });
   const detail = useQuery(api.inventory.stockTakeDetail, editRef ? { reference: editRef } : "skip");
   const editTake = useMutation(api.inventory.editStockTake);
@@ -94,6 +97,9 @@ export function StockTakeScreen() {
     setSellTo(detail.shares.map((x) => String(x.userId)));
     const lowest = Math.min(...detail.shares.map((x) => x.total).filter((t) => t > 0));
     setWeights(Object.fromEntries(detail.shares.map((x) => [String(x.userId), String(Number.isFinite(lowest) && x.total > 0 ? round2(x.total / lowest) : 1)])));
+    setOffset(detail.offsetOverage || !detail.hasOverage);
+    setByAmount(detail.shares.length > 1); // keeps exactly what each person was charged
+    setAmounts(Object.fromEntries(detail.shares.map((x) => [String(x.userId), String(x.total)])));
   }, [editRef, detail]);
 
   const products = data?.products;
@@ -125,36 +131,45 @@ export function StockTakeScreen() {
   const overage = round2(different.filter((l) => l.diff > 0).reduce((n, l) => n + l.value, 0));
   const sellValue = round2(different.filter((l) => l.diff < 0).reduce((n, l) => n + Math.abs(l.diff) * l.p.sellingPrice, 0));
   const hasShortage = different.some((l) => l.diff < 0);
+  const sellOver = round2(different.filter((l) => l.diff > 0).reduce((n, l) => n + l.diff * Math.max(0, l.p.sellingPrice), 0));
+  const offsetValue = offset ? Math.min(sellValue, sellOver) : 0;
+  const charge = round2(sellValue - offsetValue); // the money actually charged
+  const covered = hasShortage && offsetValue > 0 && charge <= 0; // the extra items cover the whole shortage
+  const useAmounts = byAmount && sellTo.length > 1;
+  const typedTotal = round2(sellTo.reduce((n, id) => n + (num(amounts[id] ?? "") || 0), 0));
+  const fillEqual = () => { const each = Math.floor(charge / sellTo.length); setAmounts(Object.fromEntries(sellTo.map((id, i) => [id, String(i === sellTo.length - 1 ? round2(charge - each * i) : each)]))); };
   const invalid = entered.some((l) => !(num(counted[l.p._id]) >= 0));
   const totalWeight = sellTo.reduce((n, id) => n + (num(weights[id] ?? "1") || 0), 0);
   const startEdit = (reference: string) => { loadedFor.current = null; setCounted({}); setEditRef(reference); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const cancelEdit = () => { loadedFor.current = null; setEditRef(null); setCounted({}); setSell(false); setSellTo([]); setWeights({}); setTitle(tr("Stock take")); setDate(today()); };
+  const cancelEdit = () => { loadedFor.current = null; setEditRef(null); setCounted({}); setSell(false); setSellTo([]); setWeights({}); setAmounts({}); setByAmount(false); setOffset(true); setTitle(tr("Stock take")); setDate(today()); };
 
   const submit = async () => {
     if (!entered.length) { toast.error(tr("Weka angalau bidhaa moja uliyohesabu.")); return; }
     if (invalid) { toast.error(tr("Kuna kiasi kisicho sahihi; kiasi lazima kiwe sifuri au zaidi.")); return; }
     if (!title.trim()) { toast.error(tr("Weka jina au sababu ya stock take.")); return; }
     if (!different.length) { toast.info(tr("Hakuna tofauti: stock yote iliyohesabiwa inalingana na mfumo.")); return; }
-    const picked = sellTo.map((id) => ({ id, name: staff?.find((u) => u._id === id)?.name ?? "", weight: num(weights[id] ?? "1") }));
+    const picked = sellTo.map((id) => ({ id, name: staff?.find((u) => u._id === id)?.name ?? "", weight: num(weights[id] ?? "1"), amount: num(amounts[id] ?? "") }));
     const sellName = picked.map((x) => x.name).filter(Boolean).join(", ");
-    if (sell && picked.length === 0) { toast.error(tr("Chagua mtumiaji atakayeuziwa upungufu.")); return; }
-    if (sell && picked.some((x) => !(x.weight > 0))) { toast.error(tr("Sehemu ya kila mtu lazima iwe zaidi ya sifuri.")); return; }
+    if (sell && !covered && picked.length === 0) { toast.error(tr("Chagua mtumiaji atakayeuziwa upungufu.")); return; }
+    if (sell && !covered && !useAmounts && picked.some((x) => !(x.weight > 0))) { toast.error(tr("Sehemu ya kila mtu lazima iwe zaidi ya sifuri.")); return; }
     if (sell && !hasShortage) { toast.error(tr("Hakuna upungufu wa kuuza: hakuna bidhaa iliyohesabiwa chini ya kiasi cha mfumo.")); return; }
-    const baseConfirm = sell
+    if (sell && !covered && useAmounts && (picked.some((x) => !(x.amount > 0)) || Math.abs(typedTotal - charge) >= 1)) { toast.error(tr("Weka kiasi cha kila mtu; jumla iwe sawa na {0}.", [fmt(charge)])); return; }
+    const selling = sell && !covered;
+    const baseConfirm = selling
       ? (picked.length > 1
-        ? tr("Bidhaa {0} zitarekebishwa (upungufu {1}, ziada {2}). Upungufu wa {3} utagawiwa kwa watu {4} ({5}) kwa bei ya kuuzia; kila mmoja ataingiziwa deni lake. Hatua hii haiwezi kutenguliwa. Endelea?", [different.length, fmt(shortage), fmt(overage), fmt(sellValue), picked.length, sellName])
-        : tr("Bidhaa {0} zitarekebishwa (upungufu {1}, ziada {2}). Upungufu wa {3} utauzwa kwa {4} kwa bei ya kuuzia; deni litaingia kwenye akaunti yake. Hatua hii haiwezi kutenguliwa. Endelea?", [different.length, fmt(shortage), fmt(overage), fmt(sellValue), sellName]))
+        ? tr("Bidhaa {0} zitarekebishwa (upungufu {1}, ziada {2}). Upungufu wa {3} utagawiwa kwa watu {4} ({5}) kwa bei ya kuuzia; kila mmoja ataingiziwa deni lake. Hatua hii haiwezi kutenguliwa. Endelea?", [different.length, fmt(shortage), fmt(overage), fmt(charge), picked.length, sellName])
+        : tr("Bidhaa {0} zitarekebishwa (upungufu {1}, ziada {2}). Upungufu wa {3} utauzwa kwa {4} kwa bei ya kuuzia; deni litaingia kwenye akaunti yake. Hatua hii haiwezi kutenguliwa. Endelea?", [different.length, fmt(shortage), fmt(overage), fmt(charge), sellName]))
       : tr("Bidhaa {0} zitarekebishwa (upungufu {1}, ziada {2}). Hatua hii haiwezi kutenguliwa. Endelea?", [different.length, fmt(shortage), fmt(overage)]);
     const confirmText = editRef ? `${tr("Unahariri stock take {0}. Hesabu ya zamani itabatilishwa na hii mpya kuwekwa; oda za upungufu zilizopita zitarudishwa na kutengenezwa upya.", [editRef])} ${baseConfirm}` : baseConfirm;
     if (!window.confirm(confirmText)) return;
     setBusy(true);
     try {
-      const payload = { adjustmentDate: date, reason: title.trim(), lines: entered.map((l) => ({ productId: l.p._id as Id<"products">, counted: num(counted[l.p._id]) })), ...(sell && picked.length ? { sellShortageSplit: picked.map((x) => ({ userId: x.id as Id<"users">, weight: x.weight })) } : {}) };
+      const payload = { adjustmentDate: date, reason: title.trim(), lines: entered.map((l) => ({ productId: l.p._id as Id<"products">, counted: num(counted[l.p._id]) })), ...(sell && picked.length ? { offsetOverage: offset, sellShortageSplit: picked.map((x) => ({ userId: x.id as Id<"users">, ...(useAmounts ? { amount: x.amount } : { weight: x.weight }) })) } : {}) };
       const r = editRef ? await editTake({ reference: editRef, ...payload }) : await stockTake(payload);
       toast.success(tr("Stock take {0} imehifadhiwa: bidhaa {1} zimerekebishwa.", [r.reference, r.adjusted]));
       if (r.sales.length > 1) toast.success(tr("Upungufu umegawiwa kwa watu {0}: {1}. Jumla {2}.", [r.sales.length, r.sales.map((x) => `${x.name} ${fmt(x.total)}`).join(", "), fmt(r.soldTotal)]));
       else if (r.soldInvoiceNo) toast.success(tr("Upungufu umeuzwa: {0}, jumla {1}, kwa {2}.", [r.soldInvoiceNo, fmt(r.soldTotal), sellName]));
-      setCounted({}); setSell(false); setSellTo([]); setWeights({});
+      setCounted({}); setSell(false); setSellTo([]); setWeights({}); setAmounts({}); setByAmount(false); setOffset(true);
       if (editRef) { loadedFor.current = null; setEditRef(null); setTitle(tr("Stock take")); setDate(today()); }
     } catch (e) { toast.error(errorText(e, "Imeshindikana kuhifadhi stock take.")); }
     finally { setBusy(false); }
@@ -189,6 +204,7 @@ export function StockTakeScreen() {
             <Stat label={tr("Zenye tofauti")} value={different.length} />
             <Stat label={tr("Thamani ya upungufu")} value={shortage} />
             <Stat label={tr("Thamani ya ziada")} value={overage} />
+            {overage > 0 && shortage > 0 && <Stat label={tr("Upungufu baada ya kutoa ziada")} value={round2(Math.max(0, shortage - overage))} />}
           </div>
           <div className="flex flex-wrap gap-2 print:hidden">
             <Button variant="outline" size="sm" onClick={() => setCounted((o) => ({ ...o, ...Object.fromEntries(shown.filter((p) => (o[p._id] ?? "") === "").map((p) => [p._id, String(Math.round((sysQtyOf(p, dayRows.get(String(p._id))) + extraOf(String(p._id))) * 1e8) / 1e8)])) }))}>{tr("Jaza kiasi cha mfumo kwa zilizobaki")}</Button>
@@ -216,9 +232,18 @@ export function StockTakeScreen() {
           )}
           <div className="space-y-3 rounded-lg border bg-muted/30 p-3 print:hidden">
             <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={sell} onChange={(e) => setSell(e.target.checked)} />{tr("Uza upungufu (bei ya kuuzia)")}</label>
-            <p className="text-xs text-muted-foreground">{tr("Bidhaa zenye upungufu zinauzwa kwa mtumiaji utakayemchagua, kwa bei ya kuuzia. Deni linaingia kwenye akaunti yake; cashier analipokea kupitia \"Pokea fedha za wahudumu\". Ziada haiuzwi: inaongezwa kwenye stock tu.")}</p>
+            <p className="text-xs text-muted-foreground">{tr("Bidhaa zenye upungufu zinauzwa kwa mtumiaji utakayemchagua, kwa bei ya kuuzia. Deni linaingia kwenye akaunti yake; cashier analipokea kupitia \"Pokea fedha za wahudumu\". Ziada haiuzwi: inaongezwa kwenye stock.")}</p>
             {sell && (
               <div className="space-y-3">
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={offset} onChange={(e) => setOffset(e.target.checked)} />{tr("Punguza upungufu kwa thamani ya vilivyozidi")}</label>
+                <p className="text-sm tabular-nums">{tr("Upungufu")}: {fmt(sellValue)} − {tr("Vilivyozidi")}: {fmt(offsetValue)} = <b>{tr("Deni")}: {fmt(charge)}</b></p>
+                {covered && <p className="text-sm text-emerald-700">{tr("Vilivyozidi vinafidia upungufu wote: hakuna mtu atakayedaiwa.")}</p>}
+                {sellTo.length > 1 && !covered && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant={byAmount ? "outline" : "default"} onClick={() => setByAmount(false)}>{tr("Gawanya kwa sehemu")}</Button>
+                    <Button type="button" size="sm" variant={byAmount ? "default" : "outline"} onClick={() => setByAmount(true)}>{tr("Andika kiasi cha kila mtu")}</Button>
+                  </div>
+                )}
                 <p className="text-xs text-muted-foreground">{tr("Chagua mtu mmoja au zaidi. Ukichagua zaidi ya mmoja, upungufu unagawiwa kwa sehemu zao (1 kila mmoja = sawa kwa sawa); bidhaa zenye idadi kamili zinagawiwa kwa vipande kamili.")}</p>
                 {(staff ?? []).length > 8 && <Input className="w-64" value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} placeholder={tr("Tafuta mtumiaji")} />}
                 <div className="grid max-h-56 gap-1 overflow-auto rounded-md border bg-background p-2 sm:grid-cols-2">
@@ -228,10 +253,11 @@ export function StockTakeScreen() {
                     return (
                       <div key={u._id} className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-muted/50">
                         <label className="flex min-w-0 items-center gap-2 text-sm"><input type="checkbox" checked={on} onChange={(e) => setSellTo((o) => (e.target.checked ? [...o, u._id] : o.filter((x) => x !== u._id)))} /><span className="truncate">{u.name}{u.role ? ` (${u.role})` : ""}</span></label>
-                        {on && sellTo.length > 1 && (
+                        {on && useAmounts && <Input className="h-7 w-28 shrink-0 text-right" type="number" min="0" step="any" inputMode="decimal" placeholder={tr("Kiasi")} value={amounts[u._id] ?? ""} onChange={(e) => setAmounts((o) => ({ ...o, [u._id]: e.target.value }))} aria-label={`${tr("Kiasi")} ${u.name}`} />}
+                        {on && !useAmounts && sellTo.length > 1 && (
                           <span className="flex shrink-0 items-center gap-1 text-xs">
                             <Input className="h-7 w-16 text-right" type="number" min="0" step="any" inputMode="decimal" value={weights[u._id] ?? "1"} onChange={(e) => setWeights((o) => ({ ...o, [u._id]: e.target.value }))} aria-label={`${tr("Sehemu")} ${u.name}`} />
-                            <span className="w-24 text-right tabular-nums text-muted-foreground">{totalWeight > 0 && w > 0 ? fmt(round2((sellValue * w) / totalWeight)) : ""}</span>
+                            <span className="w-24 text-right tabular-nums text-muted-foreground">{totalWeight > 0 && w > 0 ? fmt(round2((charge * w) / totalWeight)) : ""}</span>
                           </span>
                         )}
                       </div>
@@ -241,7 +267,8 @@ export function StockTakeScreen() {
                 <div className="flex flex-wrap items-center gap-3 text-sm">
                   <span>{tr("Thamani ya upungufu kwa bei ya kuuzia")}: <span className="font-semibold tabular-nums">{fmt(sellValue)}</span></span>
                   {sellTo.length > 1 && <span className="text-muted-foreground">{tr("Watu waliochaguliwa")}: {sellTo.length}</span>}
-                  {sellTo.length > 1 && <Button type="button" variant="outline" size="sm" onClick={() => setWeights({})}>{tr("Gawanya sawa kwa sawa")}</Button>}
+                  {sellTo.length > 1 && <Button type="button" variant="outline" size="sm" onClick={() => (useAmounts ? fillEqual() : setWeights({}))}>{tr("Gawanya sawa kwa sawa")}</Button>}
+                  {useAmounts && !covered && <span className={`tabular-nums ${Math.abs(typedTotal - charge) >= 1 ? "text-destructive" : "text-emerald-700"}`}>{tr("Imegawiwa")}: {fmt(typedTotal)} · {tr("Imebaki")}: {fmt(round2(charge - typedTotal))}</span>}
                 </div>
               </div>
             )}
