@@ -18,6 +18,8 @@ import type * as auth from "../auth.js";
 import type * as autoProduce from "../autoProduce.js";
 import type * as bills from "../bills.js";
 import type * as biometric from "../biometric.js";
+import type * as businessBackup from "../businessBackup.js";
+import type * as businessBackupPlan from "../businessBackupPlan.js";
 import type * as capital from "../capital.js";
 import type * as clients from "../clients.js";
 import type * as costing from "../costing.js";
@@ -94,6 +96,8 @@ declare const fullApi: ApiFromModules<{
   autoProduce: typeof autoProduce;
   bills: typeof bills;
   biometric: typeof biometric;
+  businessBackup: typeof businessBackup;
+  businessBackupPlan: typeof businessBackupPlan;
   capital: typeof capital;
   clients: typeof clients;
   costing: typeof costing;

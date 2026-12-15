@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { Card, Loading, PageShell, SelectField, TextField } from "./_shared";
 import { tr } from "@/lib/i18n.ts";
+import { BusinessBackupCard } from "./BusinessBackupCard.tsx";
 
 /* ───────── Backup & Restore ───────── */
 export function BackupPage() {
@@ -42,6 +43,7 @@ export function BackupPage() {
 
   return (
     <PageShell title={tr("Backup and Restore")} subtitle={tr("Nakala ya hifadhi ya database (Super Admin pekee)")}>
+      <BusinessBackupCard />
       <Card title={tr("Backup (export)")}>
         <p className="text-sm">{tr("Inapakua data zote za biashara kwenye faili la JSON. Password na sessions za watumiaji")} <b>{tr("hazimo")}</b>  {tr("kwenye backup kwa usalama.")}</p>
         <Button disabled={busy || !tables} onClick={() => void exportAll()}>{busy ? tr("Inapakua…") : tr("Pakua backup sasa")}</Button>
